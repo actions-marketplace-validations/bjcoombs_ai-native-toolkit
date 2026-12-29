@@ -21,7 +21,7 @@ from keyhole_helpers import (
     _MODULAR_STRUCTURE,
     _stale_doc_staleness,
 )
-from lib import keyhole_signals as ks
+import lib.keyhole.keyhole_signals as ks
 
 
 # --- Issue #172: degenerate churn drops churn-derived findings ----------------
@@ -195,7 +195,7 @@ def test_pruned_finding_paths_stand_down_when_rename_map_incomplete(tmp_path: Pa
     an unfolded old name rather than a deletion, so nothing is pruned."""
     import subprocess
 
-    from lib.change_coupling import RenameMap
+    from lib.history.change_coupling import RenameMap
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
 
@@ -229,14 +229,14 @@ def test_rename_map_incomplete_when_ancestry_check_fails(tmp_path: Path, monkeyp
     finding is never reported as deleted."""
     import subprocess
 
-    import lib.change_coupling as cc
+    import lib.history.change_coupling as cc
 
     def git(*args: str) -> None:
         subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@example.com",
                         "-c", "user.name=T", *args], check=True, capture_output=True)
 
     git("init", "-q")
-    (tmp_path / "a.py").write_text("a = 1\n" * 5)
+    (tmp_path / "a.py").write_text("a = 1\n" * 5, encoding="utf-8")
     git("add", "-A")
     git("commit", "-q", "-m", "a")
     git("mv", "a.py", "b.py")

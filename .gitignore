@@ -3,10 +3,15 @@
 
 # But not these files and directories
 !/.gitignore
+!/.gitattributes
 !/.claude-plugin/
 !/agents/
 !/skills/
 !/LICENSE
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/CODE_OF_CONDUCT.md
+!/CHANGELOG.md
 !/FLOOR.md
 !/docs/
 !/scripts/
@@ -15,8 +20,11 @@
 dist/standalone-skills/
 !/.github/
 !/action.yml
+!/templates/
 !/.file-size-ratchet.toml
 !/Makefile
+!/evals/
+evals/**/results/
 
 # /assess output: we dogfood /assess on this repo, so its compounding wiki and
 # latest report ARE tracked (the report, both SVGs, the stats baseline for the
@@ -24,8 +32,13 @@ dist/standalone-skills/
 # regenerated every run, so they stay ignored to keep diffs clean.
 !/.assess/
 /.assess/run-context.json
+/.assess/run-context.counts-only.json
 /.assess/complexity-stats.prior.json
 /.assess/.cache/
+
+# The standalone skill build writes the assess version file into the ZIP only (#1166);
+# a copy in the tree would shadow nothing but could go stale, so it is never tracked.
+/skills/assess/plugin-version.json
 
 # Still ignore .DS_Store files everywhere
 **/.DS_Store
@@ -57,6 +70,8 @@ dist/standalone-skills/
 .claude/
 **/CLAUDE.md
 !/CLAUDE.md
+# Root AGENTS.md is a one-line pointer to CLAUDE.md for Codex and Gemini CLI.
+!/AGENTS.md
 
 # Test fixtures intentionally named CLAUDE.md / .claude/skills to exercise the
 # instruction-bloat penalty and skills-delegation detection. Re-include them so

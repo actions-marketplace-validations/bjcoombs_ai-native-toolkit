@@ -27,11 +27,12 @@ from pathlib import Path
 
 import pytest
 
-from assess_core import build_run_context
+from assess_core import build_and_publish_run
 from assess_finalize import _write_actions_contract
 from lib.artifact_schema import ARTIFACT_SCHEMA_VERSION
-from lib.keyhole_signals import FINDING_MODE_VALUES, mode_for_finding
-from lib.wiki_writer import (
+from lib.report.gap_actions import ACTION_MODE_VALUES
+from lib.keyhole.keyhole_signals import mode_for_finding
+from lib.report.wiki_writer import (
     hotspot_page_source_path,
     hotspot_page_status,
     is_retired_status,
@@ -49,7 +50,7 @@ _HOT_TWO = "src/hot_two.py"
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-C", str(repo), *args],
-        check=True, capture_output=True, text=True, env=os.environ,
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=os.environ,
     )
 
 
@@ -123,7 +124,7 @@ def dogfood_run(tmp_path_factory, request) -> dict:
     fixtures_dir = Path(request.fspath).parent / "fixtures"
     root = tmp_path_factory.mktemp("dogfood")
     repo = _build_dogfood_repo(root, fixtures_dir)
-    ctx = build_run_context(
+    ctx = build_and_publish_run(
         repo_root=repo, run_date="2026-07-07", non_interactive=True,
     )
     assess_dir = repo / ".assess"
@@ -186,9 +187,9 @@ def test_mutation_not_run_cap_applies_and_caps_layer6(dogfood_run: dict) -> None
 
 # --- task 15: deterministic badge (findings count, not an LLM score) ----------
 
-def test_badge_is_deterministic_findings_count(dogfood_run: dict) -> None:
+def test_badge_is_deterministic_headline_summary(dogfood_run: dict) -> None:
     badge = json.loads((dogfood_run["assess_dir"] / "badge.json").read_text(encoding="utf-8"))
-    assert "findings" in badge["message"]
+    assert badge["message"] == dogfood_run["ctx"]["headline"]["summary"]
     # The shipped badge never bakes in an LLM-derived layered score.
     assert "/8" not in badge["message"]
     assert badge["link"] == "./assess-report.md"
@@ -223,7 +224,7 @@ def test_actions_json_v2_schema_status_and_derived_mode(dogfood_run: dict) -> No
     assert len(entries) == 3
     for entry in entries:
         assert entry["status"] == "pending"  # fresh contract, no carry-forward
-        assert entry["mode"] in FINDING_MODE_VALUES
+        assert entry["mode"] in ACTION_MODE_VALUES
         # The mode is *derived* from the finding type, not free text.
         assert entry["mode"] == mode_for_finding(entry.get("finding"))
     # The derivation is discriminating: distinct finding types earn distinct modes.
@@ -297,17 +298,13 @@ def test_log_chain_verifies_after_finalize(dogfood_run: dict, tmp_path: Path) ->
     import shutil
 
     from assess_finalize import finalize_run
-    from lib.badge import maturity_band
-
+    
     assess_dir = tmp_path / ".assess"
     shutil.copytree(dogfood_run["assess_dir"], assess_dir)
     assert verify_log_chain(assess_dir) == (True, None)
     (assess_dir / ".cache").mkdir(exist_ok=True)
     (assess_dir / ".cache" / "finalize-input.json").write_text(json.dumps({
         "run_id": dogfood_run["ctx"]["run_id"],
-        "score": 4.0,
-        "denominator": 8,
-        "maturity_label": maturity_band(4.0, 8),
         "top_action": "dogfood finalize action",
         "hotspot_actions": {},
     }), encoding="utf-8")

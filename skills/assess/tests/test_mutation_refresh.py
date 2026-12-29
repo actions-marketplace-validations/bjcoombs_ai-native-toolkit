@@ -21,9 +21,10 @@ from typing import Any
 import pytest
 
 import assess_core
-from lib.keyhole_signals import FINDING_ORDER
-from lib.mutation_refresh import recorded_excludes, refresh_mutation_findings
-from lib.run_scope import resolve_scope
+from lib.run import core_scans
+from lib.keyhole.keyhole_signals import FINDING_ORDER
+from lib.testing.mutation_refresh import recorded_excludes, refresh_mutation_findings
+from lib.run.run_scope import resolve_scope
 
 _PRODUCTS = (
     "derived_findings", "attention", "attention_low_signal", "findings_markdown",
@@ -83,7 +84,7 @@ def _patch_scan(monkeypatch: pytest.MonkeyPatch, block: dict) -> None:
     """Return ``block`` for the opt-in pass; the default pass runs for real."""
     real = assess_core.scan_test_pressure
 
-    def scan(repo_root, hot_files=None, opt_in=False, coverage_data=None):
+    def scan(repo_root, hot_files=None, opt_in=False, coverage_data=None, budget_seconds=300):
         if opt_in:
             return block
         return real(repo_root, hot_files=hot_files, opt_in=False, coverage_data=coverage_data)
@@ -95,7 +96,7 @@ def _default_run(
     repo: Path, focus: dict | None = None, scope: Path | None = None,
 ) -> Path:
     """Run the default pass and return run-context.json, optionally seeding test_focus."""
-    ctx = assess_core.build_run_context(repo_root=repo, run_date="2026-10-08", scope=scope)
+    ctx = assess_core.build_and_publish_run(repo_root=repo, run_date="2026-10-08", scope=scope)
     slug = resolve_scope(repo, scope)[2]
     ctx_path = (repo / ".assess" / slug if slug else repo / ".assess") / "run-context.json"
     if focus is not None:
@@ -137,10 +138,11 @@ def test_e2e_high_survivor_density_on_hotspot_fires_untrusted(
     assert {"name": "untrusted_hotspot", "count": 1} in ctx["keyhole_summary"]["concerns"]
     assert any(p["path"] == "src/hot.py" for p in ctx["prescribed_actions"])
     assert ctx["mutation_not_run_cap"]["applies"] is False
-    # The badge counts the newly fired finding and keeps the run's id.
+    # The badge keeps the run's id. Its message names the Step and the next gate, no count
+    # (#1083), and a finding moves no gate, so the message stays as it was.
     badge = _load(assess_dir / "badge.json")
     assert badge["run_id"] == before["run_id"]
-    assert badge["message"] != badge_before["message"]
+    assert badge["message"] == badge_before["message"]
     # Blocks that do not read test_pressure are untouched.
     for key in ("test_focus", "gap_actions", "behaviour", "documentation", "run_id"):
         assert ctx[key] == before[key]
@@ -159,8 +161,8 @@ def test_e2e_refresh_matches_default_run_with_same_inputs(
     assert assess_core.run_opt_in_mutation(repo) == 0
     refreshed = _load(ctx_path)
 
-    monkeypatch.setattr(assess_core, "scan_test_pressure", lambda *a, **k: block)
-    direct = assess_core.build_run_context(repo_root=repo, run_date="2026-10-08")
+    monkeypatch.setattr(core_scans, "scan_test_pressure", lambda *a, **k: block)
+    direct = assess_core.build_and_publish_run(repo_root=repo, run_date="2026-10-08")
     for key in _PRODUCTS:
         assert refreshed[key] == direct[key], key
 
@@ -328,7 +330,7 @@ def test_missing_untrusted_entry_is_inserted_in_order() -> None:
     lying = next(f for f in ctx["derived_findings"] if f["name"] == "lying_map")
     assert lying["action"] == "act lying_map"
     e1 = next(f for f in ctx["derived_findings"] if f["name"] == "untrusted_hotspot")
-    assert e1["action"].startswith("strengthen tests")
+    assert e1["action"].startswith("make the tests check")
 
 
 def test_config_excluded_hotspot_is_disclosed() -> None:
@@ -379,7 +381,7 @@ def test_archive_hotspot_kept_out_of_attention() -> None:
 def test_recompute_failure_keeps_ctx_untouched(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import lib.mutation_refresh as mr
+    import lib.testing.mutation_refresh as mr
 
     def boom(*a: Any, **k: Any) -> dict:
         raise RuntimeError("ranking exploded")
@@ -424,3 +426,34 @@ def test_missing_disclosure_block_stays_absent_when_nothing_is_suppressed() -> N
     del ctx["excluded_by_config"]
     refresh_mutation_findings(ctx, _stats("src/hot.py"), {"vendor"}, [])
     assert "excluded_by_config" not in ctx
+
+
+@pytest.mark.parametrize(("slug", "pointer"), [("svc", "`.assess/svc/findings.json`"), (None, "`.assess/findings.json`")])
+def test_refreshed_findings_markdown_points_at_the_runs_artifact_dir(slug: str | None, pointer: str) -> None:
+    """#1256 review: a scoped run's re-rendered omission rows name `.assess/<slug>/findings.json`."""
+    findings = _empty_findings()
+    next(f for f in findings if f["name"] == "lying_map")["paths"] = [f"docs/{i}.md" for i in range(15)]
+    ctx = _ctx(findings, [{"file": "src/hot.py", "survived": 5, "total": 10}])
+    if slug:
+        ctx["scope_slug"] = slug
+    assert refresh_mutation_findings(ctx, _stats("src/hot.py"), set(), []) is True
+    assert f"full list in {pointer} (`lying_map`) `paths`" in ctx["findings_markdown"]
+
+
+def test_the_recount_keeps_the_declined_badge_owner_and_reason(
+    git_repo: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#828: the headline the mutation recount rewrites keeps the DECLINED owner, date and reason."""
+    repo = _make_repo(git_repo)
+    (repo / ".assess").mkdir(exist_ok=True)
+    (repo / ".assess" / "agents-declined.json").write_text(json.dumps(
+        {"declined_by": "maintainer-a", "declined_at": "2026-11-20", "reason": "No agent contributions."}),
+        encoding="utf-8")
+    _seed_stats(repo, _stats("src/hot.py"))
+    ctx_path = _default_run(repo, _focus("src/hot.py"))
+    assert _load(ctx_path)["headline"]["lines"][0].startswith("DECLINED:")
+    _patch_scan(monkeypatch, _mutation_block([{"file": "src/hot.py", "survived": 6, "killed": 4, "total": 10}]))
+    assert assess_core.run_opt_in_mutation(repo) == 0
+    first = _load(ctx_path)["headline"]["lines"][0]
+    assert first.startswith("DECLINED:")
+    assert "maintainer-a on 2026-11-20: No agent contributions." in first

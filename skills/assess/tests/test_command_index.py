@@ -1,12 +1,14 @@
-"""Tests for lib/command_index.py: the per-repo target index the resolver reads."""
+"""Tests for lib/instructions/command_index.py: the per-repo target index the resolver reads."""
 from __future__ import annotations
 
 import json
 import subprocess
 from pathlib import Path
 
-import lib.command_index as command_index
-from lib.command_index import TargetSet, build_index, repo_files
+import pytest
+
+import lib.instructions.command_index as command_index
+from lib.instructions.command_index import TargetSet, build_index, repo_files
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -143,6 +145,7 @@ def test_paths_dirs_and_basenames(tmp_path: Path) -> None:
     assert index.has_basename("c.txt")
 
 
+@pytest.mark.needs_symlink
 def test_repo_files_in_git_lists_tracked_only(git_repo) -> None:
     repo, commit = git_repo
     _write(repo, {"tracked.txt": ""})
@@ -160,15 +163,66 @@ def test_repo_files_in_git_lists_tracked_only(git_repo) -> None:
 
 def test_non_utf8_tracked_filename_does_not_abort(git_repo) -> None:  # type: ignore[no-untyped-def]  # conftest fixture
     """A tracked name that is not UTF-8 (added straight to the index, since
-    some filesystems refuse to create one) degrades, never raises."""
+    some filesystems refuse to create one) degrades, never raises. The name goes
+    in through stdin bytes: Windows builds a command-line string, which cannot
+    carry a non-UTF-8 argv element."""
     repo, commit = git_repo
     _write(repo, {"Makefile": "check:\n\ttrue\n"})
     commit("init")
     blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "Makefile"],
-                          capture_output=True, text=True, check=True).stdout.strip()
-    subprocess.run([b"git", b"-C", str(repo).encode(), b"update-index", b"--add", b"--cacheinfo",
-                    b"100644," + blob.encode() + b",caf\xe9.txt"], check=True)
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="surrogateescape", check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(repo), "update-index", "--index-info"],
+                   input=b"100644 blob " + blob.encode() + b"\tcaf\xe9.txt\n", check=True)
     files = repo_files(repo)
     assert "Makefile" in files
     assert len(files) == 2
     assert build_index(repo).make_targets is not None
+
+
+def test_noop_make_targets(tmp_path: Path) -> None:
+    """A target with no prerequisite and only no-op recipe lines runs nothing (#922)."""
+    root = _write(tmp_path, {"Makefile": (
+        ".PHONY: test lint fmt check all build empty\n"
+        "test:\n\ttrue\n"
+        "lint:\n\t@echo \"lint is not set up\"\n\t# todo\n\n\t@:\n"
+        "fmt: ; @exit 0\n"
+        "empty:\n"
+        "check: test lint\n"
+        "all:\n\t@echo building\n\tpytest\n"
+        "build:\n\techo $(shell pytest)\n"
+        "help-noop: ## Run tests\n\t@echo \"no tests yet\"\n"
+        "help-real: ## Run tests\n\tpytest\n"
+        "real:\n\ttrue\n"
+        "real:\n\tpytest\n"
+        "TOOLS = x\n"
+        "\tnot-a-recipe-line\n"
+    ), "mk/extra.mk": "lint:\n\t@printf 'x'\n"})
+    targets = build_index(root).make_targets
+    assert targets is not None
+    assert targets.noop == frozenset({"test", "lint", "fmt", "empty", "help-noop"})
+    assert targets.runs_nothing("test") and not targets.runs_nothing("check")
+    assert targets.has("test")  # it exists: the resolver reads it unknown, never missing
+
+
+def test_noop_target_busy_in_another_makefile(tmp_path: Path) -> None:
+    root = _write(tmp_path, {"Makefile": "test:\n\ttrue\n", "mk/test.mk": "test:\n\tgo test ./...\n"})
+    targets = build_index(root).make_targets
+    assert targets is not None and targets.noop == frozenset()
+
+
+def test_noop_recipe_line() -> None:
+    assert all(map(command_index.noop_recipe_line, ["", "\t", "\ttrue", "\t@:", "\t-exit 0",
+                                                    "\t@echo hi", "\tprintf x", "\t# note"]))
+    assert not any(map(command_index.noop_recipe_line, ["\tpytest", "\techo `pytest`",
+                                                        "\techo ${X}", "\texit 1", "\ttrue; pytest",
+                                                        "\t@echo a && pytest", "\techo a; pytest",
+                                                        "\techo pytest | sh",
+                                                        "\techo x > out.txt"]))
+
+
+def test_noop_targets_union_across_makefiles(tmp_path: Path) -> None:
+    """The lenient union: a root no-op ``test`` beside a real one elsewhere is not a no-op."""
+    root = _write(tmp_path, {"Makefile": "test:\n\t@true\n", "sub/Makefile": "test:\n\tpytest\n"})
+    targets = build_index(root).make_targets
+    assert targets is not None and not targets.runs_nothing("test")

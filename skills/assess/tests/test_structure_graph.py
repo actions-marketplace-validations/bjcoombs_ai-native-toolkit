@@ -12,7 +12,8 @@ from __future__ import annotations
 import networkx as nx
 import pytest
 
-from lib import structure_graph as sg
+import lib.graph.import_graph_python as igp
+import lib.graph.structure_graph as sg
 from lib.assess_config import DEFAULT_KEYHOLE_BUDGET
 
 
@@ -21,7 +22,9 @@ from lib.assess_config import DEFAULT_KEYHOLE_BUDGET
 # --------------------------------------------------------------------------
 
 def test_degrades_when_grimp_missing(monkeypatch, tmp_path):
-    monkeypatch.setattr(sg, "_GRIMP_AVAILABLE", False)
+    monkeypatch.setattr(igp, "_GRIMP_AVAILABLE", False)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     result = sg.analyze_structure(tmp_path)
     assert result.available is False
     assert "grimp" in result.reason
@@ -36,12 +39,78 @@ def test_degrades_when_networkx_missing(monkeypatch, tmp_path):
     assert "networkx" in result.reason
 
 
-def test_no_packages_is_available_but_empty(tmp_path):
-    (tmp_path / "loose.py").write_text("x = 1\n")  # no __init__.py anywhere
+def test_no_packages_is_unavailable_not_an_empty_graph(tmp_path):
+    (tmp_path / "loose.py").write_text("x = 1\n", encoding="utf-8")  # no __init__.py anywhere
     result = sg.analyze_structure(tmp_path)
-    assert result.available is True
+    assert result.available is False
     assert result.footprints == []
     assert "no importable" in result.reason
+    assert result.as_dict()["modularity_q"] is None   # unmeasured is null, not 0.0
+
+
+@pytest.mark.parametrize("module, flag", [
+    pytest.param(igp, "_GRIMP_AVAILABLE", id="lib.graph.import_graph_python-_GRIMP_AVAILABLE"),
+    pytest.param(sg, "_NETWORKX_AVAILABLE", id="lib.graph.structure_graph-_NETWORKX_AVAILABLE")])
+def test_an_unavailable_block_emits_null_modularity(monkeypatch, tmp_path, module, flag):
+    monkeypatch.setattr(module, flag, False)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    block = sg.analyze_structure(tmp_path).as_dict()
+    assert block["available"] is False
+    assert block["modularity_q"] is None
+
+
+def test_an_edgeless_graph_has_no_modularity_not_zero(tmp_path):
+    """Modules that never import each other: Q is undefined, not 0.0 (issue #682)."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    for name in ("__init__", "a", "b"):
+        (pkg / f"{name}.py").write_text("x = 1\n", encoding="utf-8")
+    block = sg.analyze_structure(tmp_path).as_dict()
+    assert block["available"] is True and block["module_count"] == 3
+    assert block["edge_count"] == 0
+    assert block["modularity_q"] is None
+    assert block["modularity_reason"] == sg.NO_IMPORT_EDGES == "no_import_edges"
+
+
+def test_a_graph_with_edges_measures_modularity_with_no_reason(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a.py").write_text("from pkg import b\n", encoding="utf-8")
+    (pkg / "b.py").write_text("x = 1\n", encoding="utf-8")
+    block = sg.analyze_structure(tmp_path).as_dict()
+    assert block["edge_count"] > 0
+    assert isinstance(block["modularity_q"], float)
+    assert block["modularity_reason"] is None
+
+
+def test_a_single_package_has_no_front_door_ratio_not_a_vacuous_one(tmp_path):
+    """No package boundary is crossed: the ratio is unknown, not 1.0 (issue #760)."""
+    _pkg(tmp_path, "pkga", {"x": "from pkga import y\n", "y": "def f():\n    return 1\n",
+                            "z": "from pkga.y import f\n"})
+    block = sg.analyze_structure(tmp_path).as_dict()
+    assert block["available"] is True and block["edge_count"] > 0
+    assert block["cross_package_edges"] == 0
+    assert "front_door_ratio" in block and block["front_door_ratio"] is None
+
+
+def test_a_crossed_boundary_still_measures_the_front_door_ratio(tmp_path):
+    _pkg(tmp_path, "pkga", {"x": "from pkgb import y\n", "z": "from pkga import x\n"})
+    pkgb = _pkg(tmp_path, "pkgb", {"y": "def f():\n    return 1\n",
+                                   "w": "from pkgb import y\n"})
+    (pkgb / "__init__.py").write_text("from pkgb.y import f\n", encoding="utf-8")
+    block = sg.analyze_structure(tmp_path).as_dict()
+    # pkga.x reaches the pkgb.y submodule: a measured burrow, not a null.
+    assert block["cross_package_edges"] > 0
+    assert block["front_door_ratio"] == 0.0
+
+
+def test_an_unavailable_block_emits_null_front_door_ratio(tmp_path):
+    (tmp_path / "loose.py").write_text("x = 1\n", encoding="utf-8")
+    block = sg.analyze_structure(tmp_path).as_dict()
+    assert block["available"] is False and block["cross_package_edges"] == 0
+    assert block["front_door_ratio"] is None
 
 
 # --------------------------------------------------------------------------
@@ -131,11 +200,16 @@ def test_separated_clusters_score_higher_than_dense_crosstalk():
 # A3 -- contracts (front door vs burrow)
 # --------------------------------------------------------------------------
 
+def _tops(g):
+    """Python-style package boundaries: a module's top dotted component."""
+    return {n: n.split(".", 1)[0] for n in g}
+
+
 def test_all_imports_via_front_door_ratio_is_one():
     g = nx.DiGraph()
     # app imports the pkg package itself (its __init__ / public API).
     g.add_edge("app", "pkg")
-    ratio, burrow = sg.compute_front_door_ratio(g, packages={"app", "pkg"})
+    ratio, burrow = sg.compute_front_door_ratio(g, {"app", "pkg"}, _tops(g))
     assert ratio == 1.0
     assert burrow == []
 
@@ -144,7 +218,7 @@ def test_burrowing_lowers_ratio_and_records_edges():
     g = nx.DiGraph()
     g.add_edge("app", "pkg")            # front door
     g.add_edge("app", "pkg.internal")   # burrow into internals
-    ratio, burrow = sg.compute_front_door_ratio(g, packages={"app", "pkg"})
+    ratio, burrow = sg.compute_front_door_ratio(g, {"app", "pkg"}, _tops(g))
     assert ratio == 0.5  # 1 front / 2 total -- exactly representable
     assert burrow == [{"importer": "app", "imported": "pkg.internal"}]
 
@@ -152,9 +226,18 @@ def test_burrowing_lowers_ratio_and_records_edges():
 def test_intra_package_edges_are_not_contract_edges():
     g = nx.DiGraph()
     g.add_edge("pkg.a", "pkg.b")  # same package -> internal cohesion, ignored
-    ratio, burrow = sg.compute_front_door_ratio(g, packages={"pkg"})
+    ratio, burrow = sg.compute_front_door_ratio(g, {"pkg"}, _tops(g))
     assert ratio == 1.0
     assert burrow == []
+    assert sg.count_cross_package_edges(g, _tops(g)) == 0   # the 1.0 above is vacuous
+
+
+def test_cross_package_edges_counts_front_doors_and_burrows():
+    g = nx.DiGraph()
+    g.add_edge("app", "pkg")            # front door
+    g.add_edge("app", "pkg.internal")   # burrow
+    g.add_edge("pkg.a", "pkg.b")        # intra-package: not counted
+    assert sg.count_cross_package_edges(g, _tops(g)) == 2
 
 
 # --------------------------------------------------------------------------
@@ -212,7 +295,7 @@ def test_keyhole_budget_read_from_config(tmp_path):
     assess.mkdir()
     (assess / "config.toml").write_text(
         "[structure]\nkeyhole_budget = 1500\n"
-    )
+    , encoding="utf-8")
     cfg = load_structure_config(tmp_path)
     assert cfg["keyhole_budget"] == 1500
 
@@ -224,7 +307,7 @@ def test_keyhole_budget_rejects_malformed_value(tmp_path):
     # A non-positive / wrong-typed value falls back to the default.
     (assess / "config.toml").write_text(
         '[structure]\nkeyhole_budget = "lots"\n'
-    )
+    , encoding="utf-8")
     cfg = load_structure_config(tmp_path)
     assert cfg["keyhole_budget"] == DEFAULT_KEYHOLE_BUDGET
 
@@ -238,20 +321,20 @@ def test_discover_packages_finds_top_level_only(tmp_path):
     sub = pkg / "sub"
     pkg.mkdir()
     sub.mkdir()
-    (pkg / "__init__.py").write_text("")
-    (sub / "__init__.py").write_text("")
-    found = sg.discover_packages(tmp_path)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("", encoding="utf-8")
+    found = igp.discover_packages(tmp_path)
     assert found == [pkg.resolve()]  # sub is a subpackage, not top-level
 
 
 def test_discover_packages_skips_excluded_dirs(tmp_path):
     real = tmp_path / "real"
     real.mkdir()
-    (real / "__init__.py").write_text("")
+    (real / "__init__.py").write_text("", encoding="utf-8")
     venv_pkg = tmp_path / ".venv" / "junk"
     venv_pkg.mkdir(parents=True)
-    (venv_pkg / "__init__.py").write_text("")
-    found = sg.discover_packages(tmp_path)
+    (venv_pkg / "__init__.py").write_text("", encoding="utf-8")
+    found = igp.discover_packages(tmp_path)
     assert found == [real.resolve()]
 
 
@@ -268,7 +351,7 @@ def test_analyze_structure_on_lib_itself():
     assert result.module_count > 0
 
     modules = {fp["module"] for fp in result.footprints}
-    assert "lib.structure_graph" in modules
+    assert "lib.graph.structure_graph" in modules
     assert "lib.assess_config" in modules
 
     # Q is computed and in range; result round-trips to JSON-friendly dict.
@@ -292,9 +375,9 @@ def _pkg(root, name, modules):
     """Write package ``root/name`` with ``modules`` ({stem: source})."""
     pkg = root / name
     pkg.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
     for stem, src in modules.items():
-        (pkg / f"{stem}.py").write_text(src)
+        (pkg / f"{stem}.py").write_text(src, encoding="utf-8")
     return pkg
 
 
@@ -316,7 +399,7 @@ def test_target_lib_package_is_graphed_not_the_running_assess_lib(tmp_path):
     assert _module_names(result) == {"lib", "lib.alpha", "lib.beta"}
     assert result.module_count == 3
     assert result.edge_count == 1
-    assert "lib.structure_graph" not in _module_names(result)
+    assert "lib.graph.structure_graph" not in _module_names(result)
 
 
 def test_package_named_like_an_imported_module_is_graphed(tmp_path):
@@ -356,10 +439,10 @@ def test_package_finder_restored_when_grimp_raises(tmp_path, monkeypatch):
     def boom(*_args, **_kwargs):
         raise RuntimeError("parse failure")
 
-    monkeypatch.setattr(sg.grimp, "build_graph", boom)
+    monkeypatch.setattr(igp.grimp, "build_graph", boom)
     pkg = _pkg(tmp_path, "pkg", {"a": ""})
     with pytest.raises(RuntimeError, match="parse failure"):
-        sg.build_import_map([pkg], tmp_path)
+        igp.build_import_map([pkg], tmp_path)
     assert settings.PACKAGE_FINDER is finder_before
 
 
@@ -398,7 +481,7 @@ def test_qualified_name_escapes_dots_in_the_path(tmp_path):
 def test_path_finder_serves_both_grimp_port_shapes(tmp_path):
     # grimp 3.0-3.13 call determine_package_directory (one path); 3.14+ call
     # determine_package_directories (a set). Both must answer from the path.
-    finder = sg._PathPackageFinder({"lib": tmp_path / "lib"})
+    finder = igp._PathPackageFinder({"lib": tmp_path / "lib"})
     assert finder.determine_package_directory("lib", None) == str(tmp_path / "lib")
     assert finder.determine_package_directories("lib", None) == {
         str(tmp_path / "lib"),
@@ -462,9 +545,48 @@ def test_partition_isolates_colliding_roots_and_shares_the_rest(tmp_path):
         tmp_path / "a" / "lib", tmp_path / "b" / "lib",
         tmp_path / "c" / "app", tmp_path / "d" / "core",
     ]
-    builds = sg._partition_builds(dirs)
+    builds = igp._partition_builds(dirs)
     assert builds == [
         [tmp_path / "c" / "app", tmp_path / "d" / "core"],
         [tmp_path / "a" / "lib"],
         [tmp_path / "b" / "lib"],
     ]
+
+
+def test_concurrent_builds_each_graph_through_their_own_finder(tmp_path, monkeypatch):
+    """#1382: the unit pass runs structure scans at once; grimp's finder is process-wide, so a
+    build swapping it in while another is graphing would graph the wrong tree. The lock holds
+    each swap and its build: a build that starts while another holds it waits, and each tree's
+    map is its own."""
+    import threading
+
+    trees = []
+    for name in ("one", "two"):
+        root = tmp_path / name
+        trees.append((_pkg(root, "pkg", {f"only_{name}": ""}), root))
+    real = igp.grimp.build_graph
+    inside = threading.Event()
+    overlap: list[bool] = []
+
+    def slow(*args, **kwargs):
+        overlap.append(inside.is_set())
+        inside.set()
+        try:
+            threading.Event().wait(0.05)
+            return real(*args, **kwargs)
+        finally:
+            inside.clear()
+
+    monkeypatch.setattr(igp.grimp, "build_graph", slow)
+    results: dict[str, set[str]] = {}
+
+    def build(pkg, root):
+        results[root.name] = set(igp.build_import_map([pkg], root).imports)
+
+    threads = [threading.Thread(target=build, args=tree) for tree in trees]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert overlap == [False, False]
+    assert results == {"one": {"pkg", "pkg.only_one"}, "two": {"pkg", "pkg.only_two"}}

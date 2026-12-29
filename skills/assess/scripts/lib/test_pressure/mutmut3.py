@@ -14,6 +14,9 @@ mutmut once per group, each in its own scratch copy of the repository, from the
 package root:
 
 - a package whose config mutmut 3 can read runs under that config unchanged;
+- a focus file outside any package goes to the package whose suite imports
+  it (``importing_suite``): kept for the root run when a root-level suite
+  does, else a group that states why it was not run;
 - any other package gets a generated ``[mutmut]`` section whose ``also_copy``
   mirrors the rest of the repository around ``mutants/``, so a test that climbs
   from its own file to a repository file still finds it.
@@ -21,13 +24,18 @@ package root:
 Each run uses the assessed package's own environment where one can be had
 (``_resolve_runner``): a package virtualenv that already holds mutmut 3, else
 a scratch environment uv builds from the package's ``pyproject.toml``, else
-the ``mutmut`` on PATH. A suite that imports third-party packages fails
+the ``mutmut`` on PATH. A uv run that fails because uv cannot obtain the
+``.python-version`` interpreter is retried once with an installed one inside
+``requires-python``, recorded as the group's ``interpreter``
+(``interpreter_fallback``). A suite that imports third-party packages fails
 mutmut's baseline run under a mutmut tool environment that lacks them.
 
-The assessed tree is never written to. Every group draws on one
-``MUTATION_TIMEOUT`` budget: the git snapshot and the mutmut run are bounded by
-what remains, a copy is not interruptible but is checked against the deadline
-before and after, and a group that cannot run records its own ``reason``.
+The assessed tree is never written to. Every group draws on one budget
+(``[mutation] budget_seconds``, default ``MUTATION_TIMEOUT``; ``budget``): the
+git snapshot and the mutmut run are bounded by what remains, a copy is not
+interruptible but is checked against the deadline before and after, and a
+group that cannot run records its own ``reason``; one that spent the budget
+names the stage it was in and the setting that extends it.
 """
 from __future__ import annotations
 
@@ -51,7 +59,21 @@ from lib.run_context_types import (
     MutationRunResult,
 )
 
+from .budget import (
+    budget_reason,
+    run_stage,
+    spent_before_reason,
+    start_stage,
+    stopped_reason,
+)
 from .common import MUTATION_TIMEOUT, _read
+# Re-exported: the tests reach the stored-reason helpers through this module.
+from .failure_reason import _MAX_REASON_DETAIL as _MAX_REASON_DETAIL
+from .failure_reason import _no_records_reason as _no_records_reason
+from .failure_reason import _tool_error_line as _tool_error_line
+from .importing_suite import unrunnable_groups
+from .interpreter_fallback import missing_interpreter, retry_on_missing_interpreter
+from .reason_paths import cut_prefix as _cut_prefix  # noqa: F401
 
 # mutmut 3 exit codes per mutant, read from ``status_by_exit_code`` in
 # ``mutmut/__main__.py`` of mutmut 3.6.0: 1 and 3 killed; 24, -24, 36, 152 and
@@ -80,19 +102,6 @@ _PACKAGE_MARKERS = ("pyproject.toml", "setup.cfg", "setup.py")
 _TOML_MUTMUT_SECTION_RE = re.compile(r"^[ \t]*\[tool\.mutmut\][ \t]*(#.*)?$", re.M)
 _INI_MUTMUT_SECTION_RE = re.compile(r"^\[mutmut\][ \t]*$", re.M)
 
-# Python's warnings module prints "<file>:<line>: UserWarning: <text>" and then
-# the source line that raised it; neither is the reason a run failed. Anchored
-# to that format, so a traceback ending in a raised Warning (a suite run with
-# filterwarnings = error) still yields its last line.
-_WARNING_LINE_RE = re.compile(r"^\S+:\d+: \w*Warning: |^warnings\.warn\(")
-
-_MAX_REASON_DETAIL = 300        # chars of tool error kept in a stored reason
-
-# The first line naming why a suite failed: an import that did not resolve (a
-# test dependency missing from the environment mutmut ran in), else pytest's
-# short-summary line for the first failing or erroring test.
-_IMPORT_ERROR_RE = re.compile(r"^(?:E\s+)?((?:ModuleNotFoundError|ImportError): .+)$")
-_PYTEST_FAILURE_RE = re.compile(r"^((?:FAILED|ERROR) \S.*)$")
 
 # The mutmut a uv-built scratch environment gets: the version the weekly
 # mutation workflow pins, whose exit codes match the table above.
@@ -109,7 +118,7 @@ def _parse_mutmut3_meta(mutants_dir: Path) -> list[MutationFileResult]:
     out: list[MutationFileResult] = []
     if not mutants_dir.is_dir():
         return out
-    for meta in sorted(mutants_dir.rglob("*.meta")):
+    for meta in sorted(mutants_dir.rglob("*.meta"), key=lambda p: p.as_posix()):
         try:
             codes = json.loads(meta.read_text(encoding="utf-8")).get(
                 "exit_code_by_key") or {}
@@ -122,77 +131,6 @@ def _parse_mutmut3_meta(mutants_dir: Path) -> list[MutationFileResult]:
             out.append({"file": rel, "killed": killed, "survived": survived,
                         "total": killed + survived})
     return out
-
-
-def _tool_error_line(proc: subprocess.CompletedProcess[str]) -> str:
-    """The most telling line of a failed tool run: the last non-blank stderr
-    line that is not a Python warning (a traceback ends with the exception),
-    else the last of stdout. mutmut 3 prints its own stop messages ("failed to
-    collect stats", a test/mutant key mismatch) on stdout, behind any
-    deprecation warning on stderr."""
-    for stream in (proc.stderr, proc.stdout):
-        lines = [ln.strip() for ln in (stream or "").splitlines()
-                 if ln.strip() and not _WARNING_LINE_RE.search(ln.strip())]
-        if lines:
-            return lines[-1]
-    return ""
-
-
-def _likely_cause(proc: subprocess.CompletedProcess[str]) -> str:
-    """The first unresolved import in the tool's output, else the first
-    failing test pytest summarised. mutmut's own stop message ("failed to
-    collect stats") says the baseline run failed, not why."""
-    lines = [ln.strip() for stream in (proc.stdout, proc.stderr)
-             for ln in (stream or "").splitlines()]
-    for pattern in (_IMPORT_ERROR_RE, _PYTEST_FAILURE_RE):
-        for ln in lines:
-            m = pattern.match(ln)
-            if m:
-                return m.group(1)
-    return ""
-
-
-def _cut_prefix(detail: str, path: Path, label: str | None) -> str:
-    """Cut ``path`` from ``detail``: with no ``label`` a path under it becomes
-    relative and the directory itself ``.``; with one, the prefix becomes the
-    label. Longest spelling first: where the directory sits behind a symlink
-    (macOS /var -> /private/var) the unresolved form is a substring of the
-    resolved one, and cutting it first would leave "/private" glued on."""
-    if label is not None and path == Path(path.anchor):
-        return detail  # a root home (HOME=/) would relabel every path separator
-    for prefix in sorted({str(path.resolve()), str(path)}, key=len, reverse=True):
-        if label is None:
-            detail = detail.replace(prefix + os.sep, "").replace(prefix, ".")
-        else:
-            # only at a separator, so /home/u does not rewrite /home/u2
-            detail = detail.replace(prefix + os.sep, label + os.sep)
-    return detail
-
-
-def _no_records_reason(tool: str, proc: subprocess.CompletedProcess[str],
-                       scratch: Path | None = None,
-                       labels: dict[Path, str] | None = None) -> str:
-    """``scratch`` is the directory the tool ran in when that was a temporary
-    copy: its prefix is cut from the detail, leaving repo-relative paths, since
-    the reason is stored in run-context.json and the directory is gone.
-    ``labels`` names other directories the output may cite (the scratch
-    environment, the assessed package and its venv, the home directory that
-    holds uv's cache and tool environments) by a stable label, so no
-    home-directory path reaches the report; cut after ``scratch``, longest
-    first."""
-    reason = (f"no mutant records recovered from {tool} "
-              f"output (exit code {proc.returncode})")
-    detail = _tool_error_line(proc) if proc.returncode != 0 else ""
-    cause = _likely_cause(proc) if proc.returncode != 0 else ""
-    if cause and cause not in detail:
-        detail = f"{detail}; first failure: {cause}" if detail else cause
-    if scratch is not None:
-        detail = _cut_prefix(detail, scratch, None)
-    for path, label in sorted((labels or {}).items(),
-                              key=lambda kv: len(str(kv[0])), reverse=True):
-        detail = _cut_prefix(detail, path, label)
-    detail = detail[:_MAX_REASON_DETAIL]
-    return f"{reason}: {detail}" if detail else reason
 
 
 # ── configuration ────────────────────────────────────────────────────────────
@@ -322,7 +260,8 @@ def _venv_mutmut3(pkg_on_disk: Path, deadline: float) -> str | None:
                 proc = subprocess.run(
                     [str(python), "-B", "-c", "from importlib.metadata import version; "
                      "print(version('mutmut'))"],
-                    capture_output=True, text=True, timeout=remaining, check=False)
+                    capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=remaining, check=False)
             except (subprocess.TimeoutExpired, OSError):
                 continue
             m = re.match(r"\s*(\d+)\.", proc.stdout or "")
@@ -403,7 +342,8 @@ def _package_entries(pkg: Path, sources: list[str]) -> list[str]:
     every top-level entry except the sources (mutmut copies those itself),
     the paths it copies by default, and tool state."""
     skip = _NEVER_MIRROR | _MUTMUT_DEFAULT_COPY | {s.split("/", 1)[0] for s in sources}
-    return [e.name for e in sorted(pkg.iterdir()) if e.name not in skip]
+    # by name, not Path: WindowsPath orders case-folded, so the order would differ by platform
+    return [n for n in sorted(e.name for e in pkg.iterdir()) if n not in skip]
 
 
 def _copy_entry(src: Path, dest: Path) -> None:
@@ -436,7 +376,7 @@ def _mirror_ancestors(work: Path, pkg_rel: str) -> None:
         ancestor = work.joinpath(*parts[:len(parts) - k])
         below = work.joinpath(*parts[:len(parts) - k + 1])
         down = parts[len(parts) - k]
-        for e in sorted(ancestor.iterdir()):
+        for e in sorted(ancestor.iterdir(), key=lambda p: p.name):
             if e.name in _NEVER_MIRROR or e.name == down or (below / e.name).exists():
                 continue
             if k == 1 and e.name in _MUTMUT_DEFAULT_COPY:
@@ -533,6 +473,7 @@ def _copy_repo(repo_root: Path, dest: Path) -> bool:
         proc = subprocess.run(
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             cwd=str(repo_root), env=_git_env(), capture_output=True, text=True,
+            encoding="utf-8", errors="surrogateescape",
             timeout=60, check=False)
         listed = [f for f in (proc.stdout or "").split("\0") if f] \
             if proc.returncode == 0 else []
@@ -591,23 +532,22 @@ def _snapshot_git(work: Path, deadline: float) -> None:
             return
         try:
             proc = subprocess.run(cmd, cwd=str(work), env=env, capture_output=True,
-                                  text=True, timeout=min(60.0, remaining), check=False)
+                                  text=True, encoding="utf-8", errors="replace",
+                                  timeout=min(60.0, remaining), check=False)
         except (subprocess.TimeoutExpired, OSError):
             return
         if proc.returncode != 0:
             return
 
 
-def _prepare_group(work: Path, pkg_rel: str, rel_scope: list[str],
-                   snapshot_by: float | None) -> str | None:
+def _prepare_group(work: Path, pkg_rel: str, rel_scope: list[str]) -> str | None:
     """Ready ``work`` for one group's run; returns a reason it cannot run.
 
     A package with its own config runs it unchanged. Any other package gets a
     generated section whose ``also_copy`` lists its own entries, after the
-    ancestors are mirrored down (``_mirror_ancestors``); the git snapshot
-    comes last so it records the mirrored tree and the generated section,
-    leaving the copy clean against ``HEAD`` (``snapshot_by`` is its
-    deadline; None when the copy did not come from git and needs none)."""
+    ancestors are mirrored down (``_mirror_ancestors``). The git snapshot
+    (``_snapshot_git``) follows in ``_run_group`` so it records the mirrored
+    tree and the generated section, leaving the copy clean against ``HEAD``."""
     pkg = work / pkg_rel if pkg_rel else work
     generate = bool(rel_scope) and not _mutmut3_reads_config(pkg)
     if rel_scope and not generate:
@@ -619,8 +559,6 @@ def _prepare_group(work: Path, pkg_rel: str, rel_scope: list[str],
         _mirror_ancestors(work, pkg_rel)
         with open(pkg / "setup.cfg", "a", encoding="utf-8") as fh:
             fh.write("\n" + _mutmut3_config(rel_scope, own))
-    if snapshot_by is not None:
-        _snapshot_git(work, snapshot_by)
     return None
 
 
@@ -636,26 +574,40 @@ def _group_record(pkg_rel: str, config: str, scope: list[str]) -> MutationGroupR
 
 
 def _run_mutmut(pkg: Path, pkg_on_disk: Path, config: str, cfg_scope: list[str],
-                tmp: Path, deadline: float,
-                record: MutationGroupRecord) -> subprocess.CompletedProcess[str] | None:
+                tmp: Path, deadline: float, record: MutationGroupRecord,
+                repo_root: Path) -> tuple[subprocess.CompletedProcess[str] | None, str]:
     """Resolve the runner (recorded on ``record``) and run mutmut in ``pkg``
-    with what remains of the budget; None when nothing remains. Raises
+    with what remains of the budget: ``(proc, note)``, proc None when nothing
+    remains. A uv run that lacked the pinned interpreter is retried once
+    (``interpreter_fallback``), whose ``note`` joins the stored reason. Raises
     ``subprocess.TimeoutExpired`` / ``OSError`` like ``subprocess.run``."""
     runner, mutmut = _resolve_runner(pkg_on_disk, deadline)
     record["runner"] = runner
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return None
-    return subprocess.run(
-        _mutmut_command(pkg, config, cfg_scope, mutmut), cwd=str(pkg),
-        env=_runner_env(runner, tmp), capture_output=True, text=True,
-        timeout=remaining, check=False)
+        return None, ""
+
+    def run(invocation: tuple[str, ...], timeout: float) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            _mutmut_command(pkg, config, cfg_scope, invocation), cwd=str(pkg),
+            env=_runner_env(runner, tmp), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, check=False)
+
+    proc = run(mutmut, remaining)
+    if runner != "uv":
+        return proc, ""
+    return retry_on_missing_interpreter(proc, mutmut, run, scratch=tmp,
+                                        pkg_on_disk=pkg_on_disk, repo_root=repo_root,
+                                        deadline=deadline, record=record)
 
 
-def _run_group(repo_root: Path, pkg_rel: str, rel_scope: list[str],
-               deadline: float) -> tuple[MutationGroup, list[MutationFileResult]]:
+def _run_group(repo_root: Path, pkg_rel: str, rel_scope: list[str], deadline: float,
+               budget: float = MUTATION_TIMEOUT,
+               ) -> tuple[MutationGroup, list[MutationFileResult]]:
     """One package's run in its own scratch copy. Returns the group record
-    and its per-file results (repo-relative paths, focus files only)."""
+    and its per-file results (repo-relative paths, focus files only).
+    ``budget`` is the whole pass's budget in seconds, named in a reason when
+    ``deadline`` passes, together with the stage that was running."""
     pkg_on_disk = repo_root / pkg_rel if pkg_rel else repo_root
     config = "repo" if _mutmut3_reads_config(pkg_on_disk) else "generated"
     record = _group_record(pkg_rel, config, [_to_repo(pkg_rel, f) for f in rel_scope])
@@ -663,8 +615,13 @@ def _run_group(repo_root: Path, pkg_rel: str, rel_scope: list[str],
                else {f: f for f in rel_scope})
     cfg_scope = list(spelled.values())
     back = {v: k for k, v in spelled.items()}
-    timeout_reason: _Outcome = {"mutation_run": False,
-                                "reason": f"exceeded {MUTATION_TIMEOUT}s timeout"}
+
+    def spent(stage: str) -> _Outcome:
+        return {"mutation_run": False, "reason": budget_reason(budget, stage)}
+
+    def out_of_time() -> bool:
+        return deadline - time.monotonic() <= 0
+
     # ignore_cleanup_errors: a read-only directory carried over by the copy, or
     # debris from the test run, must not raise on the way out of the block
     # and turn a named result into a generic scan failure.
@@ -673,21 +630,34 @@ def _run_group(repo_root: Path, pkg_rel: str, rel_scope: list[str],
         work = Path(tmp) / "repo"
         work.mkdir()
         pkg = work / pkg_rel if pkg_rel else work
-        if deadline - time.monotonic() <= 0:
-            return {**record, **timeout_reason}, []
+        if out_of_time():
+            return {**record, "mutation_run": False,
+                    "reason": spent_before_reason(budget)}, []
         try:
             from_git = _copy_repo(repo_root, work)
-            gap = _prepare_group(work, pkg_rel, cfg_scope,
-                                 deadline if from_git else None)
+            if out_of_time():
+                return {**record, **spent("repository copy")}, []
+            gap = _prepare_group(work, pkg_rel, cfg_scope)
             if gap:
                 return {**record, "mutation_run": False, "reason": gap}, []
-            proc = _run_mutmut(pkg, pkg_on_disk, config, cfg_scope, Path(tmp),
-                               deadline, record)
+            if out_of_time():
+                return {**record, **spent("repository copy")}, []
+            if from_git:
+                _snapshot_git(work, deadline)
+                if out_of_time():
+                    return {**record, **spent("git snapshot")}, []
+            proc, note = _run_mutmut(pkg, pkg_on_disk, config, cfg_scope,
+                                     Path(tmp), deadline, record, repo_root)
             if proc is None:
-                return {**record, **timeout_reason}, []
-        except subprocess.TimeoutExpired:
-            return _stopped_result({**record, **timeout_reason}, pkg_rel, cfg_scope,
-                                   _parse_mutmut3_meta(pkg / "mutants"), back)
+                return {**record, **spent(start_stage(record.get("runner")))}, []
+            if not note and missing_interpreter(proc) and out_of_time():
+                # the interpreter search spent what was left (interpreter_fallback)
+                return {**record, **spent("environment build")}, []
+        except subprocess.TimeoutExpired as e:
+            stage = run_stage(e.output, record.get("runner"))
+            return _stopped_result({**record, **spent(stage)}, pkg_rel, cfg_scope,
+                                   _parse_mutmut3_meta(pkg / "mutants"), back,
+                                   stopped_reason(budget, stage))
         except OSError as e:
             return {**record, "mutation_run": False, "reason": str(e)}, []
         per_file = _parse_mutmut3_meta(pkg / "mutants")
@@ -695,27 +665,27 @@ def _run_group(repo_root: Path, pkg_rel: str, rel_scope: list[str],
             "mutmut", proc, scratch=work,
             labels={Path(tmp): "<scratch>", pkg_on_disk: pkg_rel or ".",
                     Path.home(): "~"})
+        if note:
+            no_records = f"{no_records}; {note}"
     return _group_result(record, pkg_rel, cfg_scope, per_file, no_records, back)
 
 
 def _stopped_result(timed_out: MutationGroup, pkg_rel: str, rel_scope: list[str],
-                    per_file: list[MutationFileResult],
-                    back: dict[str, str]) -> tuple[MutationGroup, list[MutationFileResult]]:
+                    per_file: list[MutationFileResult], back: dict[str, str],
+                    stopped: str) -> tuple[MutationGroup, list[MutationFileResult]]:
     """A run stopped at the budget keeps the verdicts mutmut already saved.
     mutmut 3 writes each mutant's exit code to its ``.meta`` as the result
     lands, and an untested mutant stays ``null`` (left out of the totals), so
     the files hold exactly the mutants tested before the stop. The group is
     marked ``partial``: mutmut tests the fastest mutants first, so the figures
     are a real sample but not the whole file. With no focus-file verdict saved
-    yet, the timeout record stands."""
+    yet, the timeout record stands; ``stopped`` is the partial group's reason."""
     record = cast(MutationGroupRecord, {k: v for k, v in timed_out.items()
                                         if k not in ("mutation_run", "reason")})
     result, rows = _group_result(record, pkg_rel, rel_scope, per_file, "", back)
     if not rows:
         return timed_out, []
-    return {**result, "partial": True,
-            "reason": (f"stopped at the {MUTATION_TIMEOUT}s budget; the figures "
-                       f"cover only the mutants tested before it")}, rows
+    return {**result, "partial": True, "reason": stopped}, rows
 
 
 def _group_result(record: MutationGroupRecord, pkg_rel: str, rel_scope: list[str],
@@ -744,7 +714,8 @@ def _group_result(record: MutationGroupRecord, pkg_rel: str, rel_scope: list[str
     return {**record, "mutation_run": True}, per_file
 
 
-def _run_mutmut3(repo_root: Path, scope: list[str]) -> MutationRunResult:
+def _run_mutmut3(repo_root: Path, scope: list[str],
+                 budget_seconds: float = MUTATION_TIMEOUT) -> MutationRunResult:
     """The mutmut 3 pass: one run per package root, each in a scratch copy.
 
     Only the focus files are reported, so the result's ``scope`` names the
@@ -753,14 +724,20 @@ def _run_mutmut3(repo_root: Path, scope: list[str]) -> MutationRunResult:
     that were measured). ``groups`` records each package's run; the pass counts
     as run when any group recovered mutant records, and when none did its
     ``reason`` names each group's cause. Same result shape and the same
-    no-records-no-run rule as ``run_bounded_mutation``."""
-    deadline = time.monotonic() + MUTATION_TIMEOUT
-    grouped = _group_scope(repo_root, scope) if scope else {"": []}
-    groups: list[MutationGroup] = []
+    no-records-no-run rule as ``run_bounded_mutation``. Every group spends one
+    ``budget_seconds`` budget. A focus file outside any package goes to the
+    package whose suite imports it, or gets a stated reason
+    (``importing_suite``, #1882)."""
+    deadline = time.monotonic() + budget_seconds
+    runnable, groups = unrunnable_groups(
+        repo_root, scope, lambda rel: _package_root(repo_root, rel),
+        any((repo_root / m).is_file() for m in _PACKAGE_MARKERS), _mutmut3_reads_config)
+    grouped = _group_scope(repo_root, runnable) if runnable else {} if scope else {"": []}
     per_file: list[MutationFileResult] = []
     for pkg_rel, files in grouped.items():
         rel_scope = [_to_package(pkg_rel, f) for f in files]
-        record, results = _run_group(repo_root, pkg_rel, rel_scope, deadline)
+        record, results = _run_group(repo_root, pkg_rel, rel_scope, deadline,
+                                     budget_seconds)
         groups.append(record)
         per_file += results
     out_scope = scope or [f for g in groups for f in g["scope"]]

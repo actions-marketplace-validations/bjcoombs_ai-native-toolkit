@@ -24,7 +24,6 @@ from lib.assess_config import (
     load_gate_config,
     load_gate_config_file,
 )
-from lib.keyhole_signals import FINDING_ORDER
 
 
 def _ctx(
@@ -57,12 +56,6 @@ def _write_config(tmp_path: Path, body: str) -> Path:
 
 
 # --- config loader --------------------------------------------------------
-
-
-def test_gate_concerns_match_keyhole_signals():
-    """The default warn set must stay in sync with the canonical finding order."""
-    expected = [f for f in FINDING_ORDER if f != "refactor_boundary"]
-    assert GATE_CONCERN_FINDINGS == expected
 
 
 def test_load_gate_config_defaults_warn_only(tmp_path):
@@ -369,7 +362,7 @@ def test_verdict_generated_header_disclosure_silent_when_empty():
 
 def _write_ctx(tmp_path: Path, ctx: dict) -> Path:
     (tmp_path / ".assess").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".assess" / "run-context.json").write_text(json.dumps(ctx))
+    (tmp_path / ".assess" / "run-context.json").write_text(json.dumps(ctx), encoding="utf-8")
     return tmp_path
 
 
@@ -435,3 +428,237 @@ def test_main_corrupt_context_skips_not_fails(tmp_path, capsys):
 def test_main_no_args_is_usage_error(capsys):
     assert main([]) == 2
     assert "Usage" in capsys.readouterr().err
+
+
+# --- gate loss (#1152) ----------------------------------------------------
+
+def _gate_conditions(states: dict[str, str]) -> list[dict]:
+    """Every condition a default-model Step gate reads, met unless ``states`` names
+    the gate (``{"ci_runs_tests": "unmet"}`` sets each of its conditions)."""
+    from lib.scoring.level_tally import default_model
+    out: dict[str, dict] = {}
+    for step in default_model().get("steps", []):
+        for g in step["gates"]:
+            for n in range(1, g["level"] + 1):
+                cid = f"{g['row']}.{n}"
+                out[cid] = {"id": cid, "state": states.get(g["id"], "met")}
+    return list(out.values())
+
+
+def _loss_ctx(lost: list[str] | None, states: dict[str, str] | None = None,
+              held: list[str] | None = None) -> dict:
+    """A run that lost ``lost`` since a committed baseline holding ``held`` (default: the Step 2
+    gate and the Step 3 gates other than CI, #1641, plus every lost gate)."""
+    ctx = _ctx([])
+    ctx["since_last_run"] = {"available": True, "first_run": False, "gates_lost": lost}
+    ctx["level"] = {"step": 2, "conditions": _gate_conditions(states or {})}
+    held = held if held is not None else list(dict.fromkeys(
+        ["instructions", "review", "linters", "secrets_guard", *(lost or [])]))
+    ctx["prior_level"] = {"baseline": {"run_id": "r", "head_sha": "a" * 40, "held_gates": held}}
+    return ctx
+
+
+def test_gate_loss_is_off_by_default_and_warns():
+    """Behaviour-neutral for the GitHub Action: without the opt-in a lost gate is a warn line."""
+    gate = load_gate_config(Path("/nonexistent"))
+    assert gate["fail_on_gate_loss"] is False
+    verdict = evaluate(_loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"}), gate)
+    assert verdict["failed"] is False
+    assert verdict["gates_lost_warning"] == ["ci_runs_tests"]
+    text = format_verdict(verdict)
+    assert "warn gate lost: ci_runs_tests" in text
+    assert "no findings fired" not in text
+
+
+def test_gate_loss_fails_when_opted_in_and_unmet(tmp_path):
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    gate = load_gate_config(tmp_path)
+    assert gate["fail_on_gate_loss"] is True
+    verdict = evaluate(_loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"}), gate)
+    assert verdict["failed"] is True
+    assert verdict["threshold_breaches"] == [
+        {"metric": "gates_lost", "count": 1, "paths": ["ci_runs_tests"], "step_from": 3, "step_to": 2}]
+    assert "FAIL gate lost: ci_runs_tests" in format_verdict(verdict)
+
+
+def test_gate_loss_unread_never_fails(tmp_path):
+    """A gate that could not be read this run is unknown, never a loss."""
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    verdict = evaluate(_loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "not_measured"}),
+                       load_gate_config(tmp_path))
+    assert verdict["failed"] is False
+    assert verdict["gates_unread_warning"] == ["ci_runs_tests"]
+    assert "warn no longer measured: ci_runs_tests" in format_verdict(verdict)
+
+
+def test_gate_loss_nothing_on_first_run_or_unknown(tmp_path):
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    gate = load_gate_config(tmp_path)
+    for lost in (None, []):
+        verdict = evaluate(_loss_ctx(lost), gate)
+        assert verdict["failed"] is False and "gates_lost_warning" not in verdict
+    degraded = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"})
+    degraded["since_last_run"] = {"available": False, "reason": "scan_error"}
+    assert evaluate(degraded, gate)["failed"] is False
+
+
+def test_gate_loss_without_level_reads_unread(tmp_path):
+    """No level result: the lost gate's state is unknown, so it cannot fail."""
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    ctx = _loss_ctx(["ci_runs_tests"])
+    ctx["level"] = {"available": False}
+    verdict = evaluate(ctx, load_gate_config(tmp_path))
+    assert verdict["failed"] is False
+    assert verdict["gates_unread_warning"] == ["ci_runs_tests"]
+    ctx["level"] = {"conditions": [{"id": "other.1", "state": "met"}]}  # another model
+    assert evaluate(ctx, load_gate_config(tmp_path))["gates_unread_warning"] == ["ci_runs_tests"]
+
+
+def test_gate_loss_malformed_config_value_defaults_off(tmp_path):
+    _write_config(tmp_path, '[gate]\nfail_on_gate_loss = "yes"\n')
+    assert load_gate_config(tmp_path)["fail_on_gate_loss"] is False
+
+
+def test_main_flags_fail_on_gate_loss_and_summary(tmp_path, capsys):
+    ctx = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"})
+    ctx["headline"] = {"summary_lines": ["Step 2 of 4: line one.", "Next: line two.", 3]}
+    (tmp_path / ".assess").mkdir()
+    (tmp_path / ".assess" / "run-context.json").write_text(json.dumps(ctx), encoding="utf-8")
+    assert main([str(tmp_path)]) == 0
+    assert "Step 2 of 4" not in capsys.readouterr().out
+    assert main([str(tmp_path), "--fail-on-gate-loss", "--summary"]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("Step 2 of 4: line one.\nNext: line two.\n\n/assess gate")
+    assert "FAIL gate lost: ci_runs_tests" in out
+
+
+def test_main_summary_absent_headline_prints_verdict_only(tmp_path, capsys):
+    (tmp_path / ".assess").mkdir()
+    (tmp_path / ".assess" / "run-context.json").write_text(json.dumps(_ctx([])), encoding="utf-8")
+    assert main([str(tmp_path), "--summary"]) == 0
+    assert capsys.readouterr().out.startswith("/assess gate")
+
+
+def test_gate_loss_names_the_step_lost(tmp_path):
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    ctx = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"})
+    verdict = evaluate(ctx, load_gate_config(tmp_path))
+    assert ("FAIL gate lost: ci_runs_tests held at the committed baseline and no longer holds "
+            "(Step 3 -> Step 2)") in format_verdict(verdict)
+    assert verdict["threshold_breaches"][0]["step_from"] == 3
+
+
+def test_no_baseline_yet_is_reported_and_passes(tmp_path):
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    ctx = _loss_ctx(None)
+    ctx["since_last_run"]["first_run"] = True
+    verdict = evaluate(ctx, load_gate_config(tmp_path))
+    assert verdict["failed"] is False and verdict["no_baseline"] is True
+    assert "no baseline yet" in format_verdict(verdict)
+    # Off by default: the Action's log is unchanged.
+    assert "no_baseline" not in evaluate(ctx, load_gate_config(Path("/nonexistent")))
+
+
+def test_a_loss_without_a_committed_baseline_only_warns(tmp_path):
+    """since_last_run can compare with an earlier run-context.json left on disk; only
+    the committed baseline can confirm a loss that fails the gate."""
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    gate = load_gate_config(tmp_path)
+    ctx = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"})
+    del ctx["prior_level"]
+    verdict = evaluate(ctx, gate)
+    assert verdict["failed"] is False
+    assert verdict["gates_lost_warning"] == ["ci_runs_tests"] and verdict["no_baseline"] is True
+    assert "no baseline yet" in format_verdict(verdict)
+    # A committed baseline that did not hold the gate confirms nothing either.
+    ctx = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"}, held=["instructions"])
+    assert evaluate(ctx, gate)["failed"] is False
+
+
+def _changed(old: str, new: str) -> list[str]:
+    return [f"Model changed since last run ({old} \u2192 {new}); gates not compared"]
+
+
+def test_gates_not_compared_across_models_never_reads_clean(tmp_path):
+    """#1150: with fail_on_gate_loss on, a run that compared no gate because the model changed fails
+    with why; off, it is a warn line, never clean. #1184: a profile run reads its own record."""
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    gate, off = load_gate_config(tmp_path), load_gate_config(Path("/nonexistent"))
+    ctx = _loss_ctx(None)
+    ctx["since_last_run"]["lines"] = _changed("handover", "default")
+    verdict = evaluate(ctx, gate)
+    assert verdict["failed"] is True
+    text = format_verdict(verdict)
+    assert ("FAIL gates not compared: model changed (profile handover -> the default model); cannot "
+            "confirm no gate was lost") in text
+    assert "warn gates not compared" not in text and "clean snapshot" not in text
+    text = format_verdict(evaluate(ctx, off))
+    assert ("warn gates not compared: model changed (profile handover -> the default model); commit a "
+            "run of one maturity model so the next run compares gates") in text
+    assert "clean snapshot" not in text and "RESULT: PASS" in text
+
+    # #1184: a profile run reads its own committed record under ``models``
+    to_profile = _loss_ctx(None)
+    to_profile["level"]["levels_version"] = "profile-handover-2026.11.23"
+    to_profile["since_last_run"]["lines"] = _changed("default", "handover")
+    to_profile["prior_level"] = {"models": {"handover": to_profile["prior_level"]}}
+    assert ("FAIL gates not compared: model changed (the default model -> profile handover)"
+            in format_verdict(evaluate(to_profile, gate)))
+    assert ("warn gates not compared: model changed (the default model -> profile handover); commit a run "
+            "of one maturity model so the next run compares gates") in format_verdict(evaluate(to_profile, off))
+
+    profile = _loss_ctx(None)  # a profile run with no record of its own: no baseline yet, as a first run
+    profile["level"]["levels_version"] = "profile-handover-2026.11.23"
+    verdict = evaluate(profile, gate)
+    assert verdict["failed"] is False and verdict["no_baseline"] is True
+    assert "gates_not_compared" not in verdict and "no baseline yet" in format_verdict(verdict)
+
+    lost = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"})  # its own record held the gate
+    lost["level"]["levels_version"] = "profile-handover-2026.11.23"
+    lost["prior_level"] = {"models": {"handover": lost["prior_level"]}}
+    verdict = evaluate(lost, gate)
+    assert verdict["failed"] is True and "FAIL gate lost: ci_runs_tests" in format_verdict(verdict)
+    lost["prior_level"]["models"] = {"citizen": lost["prior_level"]["models"]["handover"]}
+    assert evaluate(lost, gate)["failed"] is False  # another profile's record never confirms a loss
+
+    custom = _loss_ctx(["ci_runs_tests"], {"ci_runs_tests": "unmet"})
+    custom["level"]["levels_version"] = "team-1"  # a custom model keeps no committed record
+    verdict = evaluate(custom, gate)
+    assert verdict["failed"] is False and verdict["no_baseline"] is True
+    default = _loss_ctx(None)
+    default["level"]["levels_version"] = "default-2026.11.10"
+    assert "gates_not_compared" not in evaluate(default, gate)
+
+
+def test_a_model_change_with_no_committed_baseline_only_warns(tmp_path):
+    """The model-changed line then came from a run-context.json left on disk, which can only warn,
+    as a lost gate read from it does."""
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    ctx = _loss_ctx(None)
+    del ctx["prior_level"]
+    ctx["since_last_run"]["lines"] = _changed("handover", "default")
+    verdict = evaluate(ctx, load_gate_config(tmp_path))
+    assert verdict["failed"] is False and verdict["no_baseline"] is True
+    text = format_verdict(verdict)
+    assert "warn gates not compared: model changed" in text and "no baseline yet" in text
+
+
+def test_a_custom_model_name_with_brackets_is_named_whole(tmp_path):
+    _write_config(tmp_path, "[gate]\nfail_on_gate_loss = true\n")
+    ctx = _loss_ctx(None)
+    ctx["since_last_run"]["lines"] = _changed("team(v2)", "default")
+    assert ("model changed (model team(v2) -> the default model);"
+            in format_verdict(evaluate(ctx, load_gate_config(tmp_path))))
+
+
+def test_main_prints_the_gate_in_cp1252(tmp_path, capsys):
+    """A Windows console with redirected stdout is cp1252, which has no U+2192."""
+    ctx = _loss_ctx(None)
+    ctx["since_last_run"]["lines"] = _changed("handover", "default")
+    ctx["headline"] = {"summary_lines": ["Since last run: model changed (default \u2192 handover)."]}
+    (tmp_path / ".assess").mkdir()
+    (tmp_path / ".assess" / "run-context.json").write_text(json.dumps(ctx), encoding="utf-8")
+    assert main([str(tmp_path), "--fail-on-gate-loss", "--summary"]) == 1
+    out = capsys.readouterr().out
+    out.encode("cp1252")
+    assert "(default -> handover)" in out

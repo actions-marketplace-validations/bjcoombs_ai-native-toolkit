@@ -16,5 +16,18 @@
   "scripts/floor_anchor.py": "2026-09-19",
   "skills/assess/tests/test_complexity_treemap.py": "2026-09-19",
   "skills/assess/scripts/lib/wiki_writer.py": "2026-10-07",
-  "skills/assess/scripts/assess_finalize.py": "2026-10-08"
+  "skills/assess/scripts/assess_finalize.py": "2026-10-08",
+  "skills/assess/scripts/lib/git_churn.py": "2026-11-20",
+  "skills/assess/scripts/lib/scan_registry.py": "2026-11-20",
+  "skills/assess/scripts/assess_report.py": "2026-11-20",
+  "scripts/floor_check.py": "2026-11-20",
+  "skills/reposync/scripts/reposync.sh": "2026-11-24",
+  "skills/fleet/scripts/fleet.py": "2026-11-24",
+  "skills/assess/scripts/lib/ci_checks.py": "2026-11-24",
+  "skills/repostate/scripts/repostate.sh": "2026-11-24",
+  "skills/assess/scripts/lib/check_command.py": "2026-11-24",
+  "skills/assess/tests/test_level_signals.py": "2026-11-29",
+  "skills/assess/scripts/lib/fleet/runner.py": "2026-11-29",
+  "skills/assess/scripts/lib/secrets_guard.py": "2026-11-29",
+  "skills/assess/scripts/lib/assess_config.py": "2026-11-29"
 }

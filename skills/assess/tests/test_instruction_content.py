@@ -1,4 +1,4 @@
-"""Tests for lib/instruction_content.py: stale references, trees, overviews, README overlap."""
+"""Tests for lib/instructions/instruction_content.py: stale references, trees, overviews, README overlap."""
 from __future__ import annotations
 
 import subprocess
@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from lib.instruction_content import (
+from lib.instructions import instruction_content
+from lib.instructions.instruction_content import (
     build_repo_context,
     check_paths,
     check_symbols,
@@ -47,7 +48,7 @@ def _write(root: Path, files: dict[str, str]) -> Path:
     ("node_modules/x/index.js", None),      # excluded tree
     ("tests/fixtures/a.md", None),          # excluded sequence
     ("npm test", None),                     # whitespace: a command, not a path
-    ("lib.agent_instructions_grader", None),  # dotted module
+    ("lib.instructions.agent_instructions_grader", None),  # dotted module
     ("v1.2.3", None),                       # version
     ("e.g.", None),
     ("a//b", None),                         # empty segment
@@ -113,6 +114,66 @@ def test_check_paths_in_a_walked_tree(tmp_path: Path) -> None:
     assert check_symbols("`gone_symbol`", ctx, "CLAUDE.md") == []
 
 
+def test_stale_path_skips_tree_cells_property_names_and_version_branches(tmp_path: Path) -> None:
+    text = (
+        "| Tree | Holds |\n"
+        "|------|-------|\n"
+        "| `\u251c\u2500handlers/` | request handlers |\n"
+        "| `\u2514\u2500util/` | helpers |\n"
+        "\n"
+        "Read the `.slug` property.\n"
+        "Cut fixes from `release/2.x`.\n"
+        "Copy `.env.sample` first.\n"
+        "Edit `src/gone.py` next.\n"
+    )
+    root = _write(tmp_path, {"AGENTS.md": text, "src/app.py": ""})
+    _, stale = check_paths(text, build_repo_context(root), "AGENTS.md")
+    assert [s["reference"] for s in stale] == [".env.sample", "src/gone.py"]
+
+
+@pytest.mark.parametrize(("span", "is_stale"), [
+    (".gitignore", True),          # known dotfile name
+    (".nvmrc", True),
+    (".github", True),
+    (".agents", True),
+    (".aider", True),
+    (".amazonq", True),
+    (".cargo", True),
+    (".changeset", True),
+    (".codex", True),
+    (".continue", True),
+    (".dvc", True),
+    (".gemini", True),
+    (".gitlab", True),
+    (".kiro", True),
+    (".roo", True),
+    (".storybook", True),
+    (".windsurf", True),
+    (".yarn", True),
+    (".env", True),
+    (".env.local", True),          # variant of .env
+    (".eslintrc.json", True),      # known extension
+    (".hidden.yml", True),
+    (".slug", False),              # property name
+    (".metadata.name", False),
+    (".md", False),                # an extension, not a file
+    ("release/2.X", False),
+    ("stable/v1.4.x", False),
+    ("src/2.x", True),             # the first segment is in the repo
+    ("vendor-api/gen.x", True),    # no version number before .x
+])
+def test_which_missing_references_are_stale(tmp_path: Path, span: str, is_stale: bool) -> None:
+    ctx = build_repo_context(_write(tmp_path, {"src/app.py": ""}))
+    _, stale = check_paths(f"`{span}`", ctx, "CLAUDE.md")
+    assert [s["reference"] for s in stale] == ([span] if is_stale else [])
+
+
+def test_existing_leading_dot_file_earns_credit(tmp_path: Path) -> None:
+    ctx = build_repo_context(_write(tmp_path, {".slug": "", "cfg/.custom": ""}))
+    existing, stale = check_paths("`.slug` `.custom`", ctx, "CLAUDE.md")
+    assert [r.text for r in existing] == [".slug", ".custom"] and stale == []
+
+
 def test_relative_to_the_instruction_file(tmp_path: Path) -> None:
     root = _write(tmp_path, {"docs/CLAUDE.md": "", "docs/sub/page.md": ""})
     ctx = build_repo_context(root)
@@ -124,6 +185,7 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
+@pytest.mark.needs_symlink
 def test_git_repo_symbols_and_gitignored_paths(git_repo) -> None:
     repo, commit = git_repo
     _write(repo, {
@@ -136,7 +198,7 @@ def test_git_repo_symbols_and_gitignored_paths(git_repo) -> None:
     commit("init")
     ctx = build_repo_context(repo)
     assert ctx.git
-    text = (repo / "CLAUDE.md").read_text()
+    text = (repo / "CLAUDE.md").read_text(encoding="utf-8")
     stale_symbols = check_symbols(text, ctx, "CLAUDE.md")
     assert [(s["reference"], s["line"]) for s in stale_symbols] == [("removed_function", 1)]
     existing, stale = check_paths(text + "`link`\n", ctx, "CLAUDE.md")
@@ -162,6 +224,31 @@ def test_gitignored_relative_to_a_nested_file(git_repo) -> None:
     ctx = build_repo_context(repo)
     _, stale = check_paths("`coverage.xml` and `gone.md`\n", ctx, "packages/api/AGENTS.md")
     assert [s["reference"] for s in stale] == ["gone.md"]
+
+
+def test_gitignored_paths_go_to_git_as_nul_separated_bytes(monkeypatch, tmp_path: Path) -> None:
+    """No text-mode stdin (Windows writes CRLF) and no quoting: ``check-ignore -z``."""
+    seen: dict[str, object] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        seen.update(cmd=cmd, **kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout="café.xml\0b/c.xml\0".encode(), stderr=b"")
+
+    monkeypatch.setattr(instruction_content.subprocess, "run", fake_run)
+    assert instruction_content._gitignored(tmp_path, ["a.md", "b/c.xml", "café.xml"]) == {"café.xml", "b/c.xml"}
+    assert seen["cmd"][-2:] == ["-z", "--stdin"]  # type: ignore[index]
+    assert seen["input"] == "a.md\0b/c.xml\0café.xml\0".encode()
+    assert b"\r" not in seen["input"] and b"\n" not in seen["input"]  # type: ignore[operator]
+    assert not seen.get("text")
+
+
+def test_gitignored_non_ascii_path_is_matched_as_written(git_repo) -> None:
+    """Without ``-z`` git C-quotes these names (``"caf\\303\\251.log"``), matching no query."""
+    repo, commit = git_repo
+    _write(repo, {".gitignore": "*.log\n", "AGENTS.md": "x\n"})
+    commit("init")
+    queries = ["café.log", "gone.md", 'say"hi.log']
+    assert instruction_content._gitignored(repo, queries) == {"café.log", 'say"hi.log'}
 
 
 def test_symbol_only_in_the_instruction_file_is_stale(git_repo) -> None:

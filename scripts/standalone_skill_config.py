@@ -10,10 +10,12 @@ Each entry in SKILLS maps a skill name to:
                            in the Skills UI and know where to check for updates.
   source_dir             — path relative to repo root
   replacements           — dict mapping chat-replace:KEY → replacement text
-  exclude_dirs           — subdirectories omitted from the ZIP
+  exclude_dirs           — subdirectories (or file names) omitted from the ZIP
   bundle_files           — optional dict mapping ZIP-relative dest paths → source
                            paths (relative to repo root). Markdown files have their
                            YAML frontmatter stripped during bundling.
+  generated_files        — optional dict mapping ZIP-relative dest paths → text the
+                           build writes there (assess: plugin-version.json, #1166).
 """
 
 import json
@@ -33,7 +35,27 @@ def _plugin_version() -> str:
     return version
 
 
+_REPO = Path(__file__).parent.parent
 VERSION = _plugin_version()
+
+
+def _sub_skill_references(subs: tuple[str, ...], host: str, reserved: tuple[str, ...] = ()) -> dict[str, str]:
+    """Map each sub-skill's references/*.md to references/<name> in the host's ZIP.
+
+    The files share one folder in the ZIP, so a name that two sub-skills use, or that
+    the host skill's own references/ already holds, or that another bundle entry
+    writes (``reserved``, the vendored sub-skill bodies), would overwrite a file without
+    a word. Refuse it at config load instead.
+    """
+    taken = {p.name for p in (_REPO / "skills" / host / "references").glob("*.md")} | set(reserved)
+    out: dict[str, str] = {}
+    for sub in subs:
+        for ref in sorted((_REPO / "skills" / sub / "references").glob("*.md")):
+            if ref.name in taken:
+                raise ValueError(f"{sub} reference {ref.name} clashes with another file in {host}/references/")
+            taken.add(ref.name)
+            out[f"references/{ref.name}"] = ref.relative_to(_REPO).as_posix()
+    return out
 RELEASES_URL = "https://github.com/bjcoombs/ai-native-toolkit/releases"
 VERSION_SUFFIX = (
     f" Standalone build v{VERSION} — check {RELEASES_URL} for updates and "
@@ -47,18 +69,34 @@ SKILLS: dict[str, dict[str, Any]] = {
     "assess": {
         "standalone_name": "assess",
         "standalone_description": (
-            "Assess a codebase's AI-agent readiness (0-8 layered contract model spanning "
-            "navigability, runtime liveness, and the write-side gates) and generate a complexity "
+            "Assess a codebase's AI-agent readiness (autonomy Steps held by named gates, and a "
+            "scorecard by practice from navigability to coverage gates) and generate a complexity "
             "hotspot SVG and a doc-navigability graph SVG. TRIGGER when asked for an AI-readiness "
             "review, codebase assessment, complexity heatmap, doc navigability/connectivity map, "
             "migration risk triage, or 'how ready is this code for agents?'. Full script "
-            "automation (SVGs, deterministic core) requires terminal access; the layered "
+            "automation (SVGs, deterministic core) requires terminal access; the practice "
             "assessment works in any context."
             + VERSION_SUFFIX
         ),
         "source_dir": "skills/assess",
-        "exclude_dirs": {"tests", "__pycache__", ".pytest_cache", ".venv"},
+        # The standalone copy has no .claude-plugin/plugin.json, so the build writes the
+        # version beside the skill for lib/plugin_version.py to read (#1166).
+        "generated_files": {"plugin-version.json": json.dumps({"version": VERSION}) + "\n"},
+        # changes/ holds the release-time version notes (#1011), not skill content.
+        "exclude_dirs": {"tests", "__pycache__", ".pytest_cache", ".venv", "changes"},
         "replacements": {
+            # /assess --tour (#1102, #1149): the sample ships in tour/, so the tour runs from
+            # the ZIP too. The arguments line drops the Claude Code-only $ARGUMENTS.
+            "tour-arguments": (
+                "**`--tour` (the guided first run):** when the request asks for the tour, skip "
+                "every step below. Do not assess the current repository. Follow "
+                "`references/tour.md` (relative to this skill dir) instead: it builds a small "
+                "sample repository in a temporary directory, walks the report one section at a "
+                "time, has the newcomer make one fix and re-runs so they see the Step move."
+            ),
+            "tour-build": 'uv run scripts/assess_tour.py build "$(mktemp -d)/tally"',
+            "tour-run": 'uv run scripts/assess_tour.py run "<sample>"',
+            "tour-fix": 'uv run scripts/assess_tour.py fix "<sample>"',
             "uv-treemap": (
                 'uv run scripts/complexity-treemap.py "$REPO_ROOT" '
                 '-o "$REPO_ROOT/.assess/complexity-heatmap.svg" '
@@ -77,6 +115,7 @@ SKILLS: dict[str, dict[str, Any]] = {
             "uv-core": 'uv run scripts/assess_core.py "$REPO_ROOT"',
             "uv-core-mutation": (
                 'uv run scripts/assess_core.py "$REPO_ROOT" --opt-in-mutation'
+                "  # plus the run's --profile NAME or --levels FILE and every --pack FILE, if it had them"
             ),
             # The opt-in mutation pass is offered via AskUserQuestion in plugin
             # mode (stripped here). Standalone keeps the capability as a manual
@@ -103,7 +142,7 @@ SKILLS: dict[str, dict[str, Any]] = {
                 "false claim can still be kept out of the report. Write the scorecard's "
                 "`evidence` list to `$REPO_ROOT/.assess/.cache/evidence.json` (after "
                 '`mkdir -p "$REPO_ROOT/.assess/.cache"`), then run '
-                '`uv run scripts/lib/evidence_check.py "$REPO_ROOT" '
+                '`uv run scripts/lib/report/evidence_check.py "$REPO_ROOT" '
                 '"$REPO_ROOT/.assess/.cache/evidence.json" --json '
                 '"$REPO_ROOT/.assess/.cache/evidence-checked.json"`. '
                 "It prints `verified N, rejected M` and exits 0 (all hold) or 1 (some "
@@ -115,10 +154,23 @@ SKILLS: dict[str, dict[str, Any]] = {
                 "from `run-context.json` and its remaining verified entries, not from "
                 "the earlier prose. Delete both files once read. Assembling "
                 "`.assess/assess-report.md` - the scorecard, the snapshots, the verbatim "
-                "cross-layer findings, the lying signals, and the mandatory Top 3 "
+                "cross-practice findings, the findings where the repository says one thing and does another, and the mandatory Top 3 "
                 "Actions - is a reusable, mostly-deterministic procedure."
             ),
             "uv-emit-workflow": 'uv run scripts/assess_emit_workflow.py "$REPO_ROOT"',
+            # assess-followup Steps 5 and 6 render the Top 3 from actions.json (#1251).
+            "uv-actions-render": 'RENDER="scripts/assess_actions_render.py"',
+            # The bundled layer scorer points plugin users at /doc-contradictions,
+            # a plugin-only skill; the standalone ZIP keeps the generic advice.
+            "contradictions-handoff": (
+                "- **Contradictions are out of deterministic scope - hand them to an "
+                "LLM.** The remaining lint check - contradictions between pages - "
+                "can't be detected structurally. When the doc set is non-trivial, add "
+                "a Top-3 / Additional action telling the user to have *their* agent "
+                "read the doc set for contradictions and stale claims (e.g. \"run your "
+                "LLM over `docs/` to flag pages that contradict each other or the "
+                "code\"). State plainly that `/assess` does not check this."
+            ),
             "treemap-exclude-example": (
                 'uv run scripts/complexity-treemap.py "$REPO_ROOT" '
                 "--exclude regulatory-raw --exclude vetted-context "
@@ -139,8 +191,8 @@ SKILLS: dict[str, dict[str, Any]] = {
             # inline" instruction; the unit bodies ride along under references/.
             "layer-scorer-delegate": (
                 "Read the bundled methodology at `references/assess-layer-scorer.md` "
-                "and apply it yourself to produce the 0-8 score, the per-layer "
-                "verdicts with evidence, the maturity label, and the structured "
+                "and apply it yourself to produce the per-layer "
+                "verdicts with evidence and the structured "
                 "`evidence` list the report step re-checks - this context has "
                 "no separate agent. Hold that scorecard for the report step."
             ),
@@ -148,10 +200,10 @@ SKILLS: dict[str, dict[str, Any]] = {
                 "Read the bundled `references/assess-findings.md` and follow it "
                 "inline, using the scorecard from the layer-scoring step, to "
                 "assemble `.assess/assess-report.md` from the data bus: the verbatim "
-                "findings section, the lying signals, and the mandatory Top 3 Actions."
+                "findings section, the findings where the repository says one thing and does another, and the mandatory Top 3 Actions."
             ),
             "pr-delegate": (
-                "Read the bundled `references/assess-pr.md` and follow it inline for "
+                "Read the bundled `references/assess-followup.md` and follow it inline for "
                 "the end-of-run offers (PR, issue tracking, freeze-into-CI) and the "
                 "tool-feedback prompt, reading the written `.assess/assess-report.md`."
             ),
@@ -165,7 +217,15 @@ SKILLS: dict[str, dict[str, Any]] = {
         "bundle_files": {
             "references/assess-layer-scorer.md": "agents/assess-layer-scorer.md",
             "references/assess-findings.md": "skills/assess-findings/SKILL.md",
-            "references/assess-pr.md": "skills/assess-pr/SKILL.md",
+            "references/assess-followup.md": "skills/assess-followup/SKILL.md",
+            # lib/plain_language.py reads the rules beside this skill first (#1735).
+            "references/plain-language-rules.yaml": "skills/deslop/references/plain-language-rules.yaml",
+            # The two sub-skills point at their own references/ files (#1408). Each
+            # lands beside its sub-skill body, so the pointer resolves unchanged.
+            **_sub_skill_references(
+                ("assess-findings", "assess-followup"), host="assess",
+                reserved=("assess-layer-scorer.md", "assess-findings.md", "assess-followup.md"),
+            ),
         },
     },
     "huddle": {
@@ -179,7 +239,10 @@ SKILLS: dict[str, dict[str, Any]] = {
             + VERSION_SUFFIX
         ),
         "source_dir": "skills/huddle",
-        "exclude_dirs": set(),
+        # The team-mode member prompt (#1410) is read only from a chat-skip block of
+        # SKILL.md, and team mode does not exist in this build, so it stays out of
+        # the ZIP. The build matches every path part, so a file name works here.
+        "exclude_dirs": {"member-prompt.md"},
         "replacements": {
             "hat-source": (
                 "**Hat methodologies** (`white-hat`, `red-hat`, `black-hat`, "
@@ -271,7 +334,9 @@ SKILLS: dict[str, dict[str, Any]] = {
             "or anything meant to read as if a thoughtful human wrote it. TRIGGER when asked "
             "to 'make this sound less like AI', 'remove the AI tells', 'de-slop this', 'check "
             "if this reads as AI-written', 'make it sound human', 'edit out the ChatGPT voice', "
-            "or when a draft is critiqued as generic, puffy, or robotic. Also apply as a silent "
+            "or when a draft is critiqued as generic, puffy, or robotic, or when plain-language "
+            "English is asked for, for second-language readers or machine translation. "
+            "Also apply as a silent "
             "quality gate before finalizing substantial prose. Based on Wikipedia's 'Signs of "
             "AI writing' field guide."
             + VERSION_SUFFIX

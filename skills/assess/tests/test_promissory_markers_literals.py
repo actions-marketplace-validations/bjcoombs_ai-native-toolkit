@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from lib.keyhole_signals import integrate
-import lib.promissory_markers as pm
-from lib.promissory_markers import MarkerScan
-from lib.python_regions import (
+from lib.keyhole.keyhole_signals import integrate
+import lib.keyhole.promissory_markers as pm
+from lib.keyhole.promissory_markers import MarkerScan
+from lib.keyhole.python_regions import (
     CODE,
     COMMENT,
     DOCSTRING,
@@ -348,7 +348,7 @@ def test_summary_is_byte_stable_whatever_order_rg_returns(
 
     def reversed_rg(cmd: list[str], cwd: Path) -> str:
         out = real_run(cmd, cwd)
-        return "\n".join(reversed(out.splitlines())) if cmd[0] == "rg" else out
+        return "\n".join(reversed(out.splitlines())) if "--no-heading" in cmd else out
 
     monkeypatch.setattr(pm, "_run", reversed_rg)
     assert dump() == forward

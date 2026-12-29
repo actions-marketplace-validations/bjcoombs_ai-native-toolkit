@@ -1,7 +1,7 @@
-"""Tests for lib/gate_cost.py: the CI gate's Actions cost estimate.
+"""Tests for lib/report/gate_cost.py: the CI gate's Actions cost estimate.
 
 GitHub is faked with a `gh` shell script first on PATH (the pattern in
-test_config_drift.py), so the real subprocess path through lib/gh_cli.py runs.
+test_config_drift.py), so the real subprocess path through lib/hosting/gh_cli.py runs.
 """
 from __future__ import annotations
 
@@ -16,9 +16,11 @@ from pathlib import Path
 
 import pytest
 
+from assess_test_support import skip_without_posix_shell
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from lib.gate_cost import MINUTES_PER_RUN, estimate_gate_cost  # noqa: E402
+from lib.report.gate_cost import MINUTES_PER_RUN, estimate_gate_cost
 
 FAKE_GH = """#!/bin/sh
 echo "$*" >> "$FAKE_GH/log"
@@ -47,6 +49,7 @@ def _merged(n: int, when: datetime) -> list[dict]:
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    skip_without_posix_shell()
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -56,11 +59,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     bindir.mkdir()
     ghdir.mkdir()
     gh = bindir / "gh"
-    gh.write_text(FAKE_GH)
+    gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
-    (ghdir / "log").write_text("")
-    (ghdir / "fail").write_text("gh: Not Found (HTTP 404)\n")
-    (ghdir / "repo.json").write_text(json.dumps({"nameWithOwner": "acme/widget", "isPrivate": True}))
+    (ghdir / "log").write_text("", encoding="utf-8")
+    (ghdir / "fail").write_text("gh: Not Found (HTTP 404)\n", encoding="utf-8")
+    (ghdir / "repo.json").write_text(json.dumps({"nameWithOwner": "acme/widget", "isPrivate": True}), encoding="utf-8")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_GH", str(ghdir))
 
@@ -69,10 +72,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         gh_dir = ghdir
 
         def serve(self, name: str, doc: object) -> None:
-            (ghdir / name).write_text(json.dumps(doc))
+            (ghdir / name).write_text(json.dumps(doc), encoding="utf-8")
 
         def calls(self) -> list[str]:
-            return (ghdir / "log").read_text().splitlines()
+            return (ghdir / "log").read_text(encoding="utf-8").splitlines()
 
     return World()
 
@@ -105,6 +108,7 @@ def test_gate_cost_no_merge_history(world) -> None:
     assert block["reason"].startswith("no_merge_history")
 
 
+@pytest.mark.needs_symlink
 def test_gate_cost_no_gh(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # PATH holds git and nothing else: the remote resolves, gh is missing.
     only_git = tmp_path / "only-git"
@@ -119,7 +123,7 @@ def test_gate_cost_no_gh(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_gate_cost_unauthenticated(world) -> None:
-    (world.gh_dir / "noauth").write_text("")
+    (world.gh_dir / "noauth").write_text("", encoding="utf-8")
     world.serve("prs.json", _merged(40, NOW))
     block = estimate_gate_cost(world.root, now=NOW)
     assert block["available"] is False
@@ -144,7 +148,7 @@ def test_gate_cost_private_unknown_when_repo_view_fails(world) -> None:
 
 
 def test_gate_cost_capped_at_listing_limit(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    import lib.gate_cost as gate_cost
+    import lib.report.gate_cost as gate_cost
 
     monkeypatch.setattr(gate_cost, "PR_LIMIT", 3)
     world.serve("prs.json", _merged(3, NOW))

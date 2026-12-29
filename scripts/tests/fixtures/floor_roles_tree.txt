@@ -51,8 +51,8 @@ commands/README.md
 commands/fix-develop.md
 commands/fix-pr.md
 commands/issues.md
-commands/tm-marathon-config-example.md
-commands/tm.md
+commands/plan-config-example.md
+commands/plan.md
 commands/understand.md
 docs/.nojekyll
 docs/design/2026-09-modernization/README.md
@@ -103,7 +103,7 @@ docs/superpowers/specs/2026-06-03-semantic-compress-distillation-design.md
 docs/superpowers/specs/2026-06-03-skill-forge-extraction-verification.md
 docs/superpowers/specs/2026-06-03-skill-forge-hardening-and-ab-extraction-design.md
 docs/superpowers/specs/2026-06-04-assess-feedback-seams-and-archtest-design.md
-docs/superpowers/specs/2026-06-24-ghreport-org-state-design.md
+docs/superpowers/specs/2026-06-24-repostate-org-state-design.md
 docs/testing-a-branch-locally.md
 scripts/build-standalone-skills.sh
 scripts/canaries/drive_interactive.mjs
@@ -135,7 +135,7 @@ skills/ab-equivalence/references/ab-equivalence.md
 skills/ab-equivalence/references/equivalence-judge-prompt.md
 skills/ab-equivalence/references/runner-prompt.md
 skills/assess-findings/SKILL.md
-skills/assess-pr/SKILL.md
+skills/assess-followup/SKILL.md
 skills/assess/SKILL.md
 skills/assess/pyproject.toml
 skills/assess/references/actions-schema.md
@@ -284,10 +284,10 @@ skills/assess/tests/test_vault_queries.py
 skills/assess/tests/test_wiki_writer.py
 skills/deslop/SKILL.md
 skills/deslop/references/full-checklist.md
-skills/ghreport/SKILL.md
-skills/ghreport/scripts/ghreport.sh
-skills/ghsync/SKILL.md
-skills/ghsync/scripts/ghsync.sh
+skills/repostate/SKILL.md
+skills/repostate/scripts/repostate.sh
+skills/reposync/SKILL.md
+skills/reposync/scripts/reposync.sh
 skills/huddle/SKILL.md
 skills/marathon/SKILL.md
 skills/marathon/forge/corpus.md
@@ -340,7 +340,7 @@ tests/contract/test_readiness.py
 tests/contract/test_start_gate.py
 tests/contract/test_tiers.py
 tests/contract/test_verifier.py
-tests/test_ghreport.py
-tests/test_ghsync_porcelain.py
+tests/test_repostate.py
+tests/test_reposync_porcelain.py
 tests/test_plugin_contract.py
 tests/test_skill_forge_instruction_files.py

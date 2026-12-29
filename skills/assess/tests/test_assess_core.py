@@ -15,9 +15,10 @@ from pathlib import Path
 import pytest
 
 import assess_core
-from assess_core import build_run_context
+from assess_core import build_and_publish_run, build_run_context
 from assess_core_helpers import _minimal_repo, _seed_assess, _write_min_stats
 from lib import artifact_schema
+from lib.run import core_scans
 
 
 def test_archetype_block_emitted_for_software_repo(git_repo) -> None:
@@ -31,7 +32,7 @@ def test_archetype_block_emitted_for_software_repo(git_repo) -> None:
     (repo / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
     commit("software repo")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-28")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-28")
     arch = ctx["archetype"]
     assert arch["available"] is True
     assert arch["archetype"] == "software"
@@ -54,7 +55,7 @@ def test_archetype_block_detects_knowledge_base(git_repo) -> None:
     )
     commit("knowledge base")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-28")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-28")
     arch = ctx["archetype"]
     assert arch["archetype"] == "knowledge-base"
     assert arch["na_layers"] == [2, 3, 4, 5, 6, 7]
@@ -76,7 +77,7 @@ def test_archetype_override_marker_suppresses(git_repo) -> None:
     )
     commit("override to software")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-28")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-28")
     arch = ctx["archetype"]
     assert arch["archetype"] == "software"
     assert arch["detected_via"] == "override"
@@ -101,13 +102,13 @@ def test_build_run_context_first_run(
         "top_complex": [{"path": "src/a.go", "ccn": 20}],
         "top_large": [{"path": "src/a.go", "loc": 500}],
     }
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats))
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats), encoding="utf-8")
 
     # Clear the ambient CI signal so the default (no-flag) run is genuinely
     # interactive regardless of where the suite runs (locally or under CI).
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("ASSESS_NON_INTERACTIVE", raising=False)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
 
     assert ctx["run_date"] == "2026-05-22"
     assert ctx["stats_summary"]["files_scored"] == 50
@@ -129,7 +130,7 @@ def test_build_run_context_first_run(
     # Explicit headless signal: every offer is pre-recorded as skipped and the
     # orchestrator makes zero prompts. This is the wiring the CLI --non-interactive
     # flag drives, verified independent of the ambient environment.
-    ctx_headless = build_run_context(
+    ctx_headless = build_and_publish_run(
         repo_root=repo, run_date="2026-05-22", non_interactive=True
     )
     assert ctx_headless["interactive"] is False
@@ -137,6 +138,7 @@ def test_build_run_context_first_run(
     assert all(o["status"] == "skipped" for o in ctx_headless["offers"])
 
 
+@pytest.mark.toolkit_repo
 def test_build_run_context_surfaces_decline_markers(tmp_path: Path) -> None:
     """A JSON decline marker flows into run-context with provenance + disclosure."""
     repo = tmp_path / "repo"
@@ -146,14 +148,14 @@ def test_build_run_context_surfaces_decline_markers(tmp_path: Path) -> None:
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 1, "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
-    }))
+    }), encoding="utf-8")
     # Marker declined under an ancient major -> re-offer eligible.
     (assess_dir / ".no-mutmut").write_text(json.dumps({
         "declined_by": "ben", "declined_at": "2025-01-01",
         "plugin_version": "0.9.0",
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
 
     markers = ctx["decline_markers"]
     assert len(markers) == 1
@@ -169,6 +171,9 @@ def test_build_run_context_second_run_sees_diff(tmp_path: Path) -> None:
     repo.mkdir()
     assess_dir = repo / ".assess"
     assess_dir.mkdir()
+    (repo / "src").mkdir()
+    for name in ("legacy.go", "new.go"):
+        (repo / "src" / name).write_text("package main\n", encoding="utf-8")
 
     # First run state - persist prior stats
     prior_stats = {
@@ -180,7 +185,7 @@ def test_build_run_context_second_run_sees_diff(tmp_path: Path) -> None:
         "top_complex": [{"path": "src/legacy.go", "ccn": 20}],
         "top_large": [{"path": "src/legacy.go", "loc": 500}],
     }
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats))
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats), encoding="utf-8")
 
     current_stats = {
         "files_scored": 55, "loc": {"p50": 30, "p95": 220, "max": 550},
@@ -190,10 +195,11 @@ def test_build_run_context_second_run_sees_diff(tmp_path: Path) -> None:
         ],
         "top_complex": [{"path": "src/new.go", "ccn": 18}],
         "top_large": [{"path": "src/new.go", "loc": 400}],
+        "files": [{"path": "src/legacy.go"}, {"path": "src/new.go"}],
     }
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats))
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff"]["graduated"] == 1
     assert ctx["diff"]["new"] == 1
 
@@ -208,9 +214,9 @@ def test_build_run_context_includes_anomalies_field(tmp_path: Path) -> None:
         "files_scored": 0,
         "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert "anomalies" in ctx
     codes = {a["code"] for a in ctx["anomalies"]}
     assert "ZERO_FILES_SCORED" in codes
@@ -230,14 +236,14 @@ def test_run_context_has_deterministic_keyhole_products(tmp_path: Path) -> None:
         "top_hotspots": [{"path": "src/a.py", "loc": 100, "ccn": 12, "commits": 3}],
         "top_complex": [{"path": "src/a.py", "ccn": 12}],
         "top_large": [{"path": "src/a.py", "loc": 100}],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
 
     # Task 2: deterministic findings markdown is present and well-formed.
     assert "findings_markdown" in ctx
     assert ctx["findings_markdown"].startswith(
-        "## Cross-Layer Findings (Keyhole Readiness)"
+        "## Cross-Practice Findings (Keyhole Readiness)"
     )
     # Task 3: keyhole readiness summary reported alongside the 0-8 score.
     assert "keyhole_summary" in ctx
@@ -272,19 +278,19 @@ def test_repo_root_not_in_ctx(tmp_path: Path) -> None:
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 0, "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert "repo_root" not in ctx
 
 
 def test_readside_blocks_present_in_ctx(tmp_path: Path) -> None:
     """run-context.json must carry the Layer 0/1 read-side blocks."""
     repo = _minimal_repo(tmp_path)
-    (repo / "README.md").write_text("# Project\nsee [code](app.py)\n")
-    (repo / "app.py").write_text("x = 1\n")
+    (repo / "README.md").write_text("# Project\nsee [code](app.py)\n", encoding="utf-8")
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     for key in ("doc_graph", "doc_staleness", "stale_hubs", "dead_code", "observability"):
         assert key in ctx, f"missing read-side block: {key}"
     assert ctx["doc_graph"]["available"] is True
@@ -303,8 +309,8 @@ def test_keyhole_signal_failure_degrades_not_crashes(tmp_path: Path, monkeypatch
     def boom(*_a, **_k):
         raise RuntimeError("simulated structure failure")
 
-    monkeypatch.setattr(assess_core, "analyze_structure", boom)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-29")
+    monkeypatch.setattr(core_scans, "analyze_structure", boom)
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-29")
     assert ctx["structure"]["available"] is False
     assert "failed" in ctx["structure"]["reason"]
     # The rest of the run is intact, including the other keyhole blocks.
@@ -320,8 +326,8 @@ def test_readside_scan_failure_degrades_not_crashes(tmp_path: Path, monkeypatch)
     def boom(*_a, **_k):
         raise RuntimeError("simulated scan failure")
 
-    monkeypatch.setattr(assess_core, "build_doc_graph", boom)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    monkeypatch.setattr(core_scans, "build_doc_graph", boom)
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     assert ctx["doc_graph"]["available"] is False
     assert "failed" in ctx["doc_graph"]["reason"]
     # downstream blocks still present
@@ -333,14 +339,14 @@ def test_coverage_gate_block_reports_configured_threshold(tmp_path: Path) -> Non
     """The run context carries the coverage_gate block: absent by default, and
     the file, line and threshold once a fail_under is configured."""
     repo = _minimal_repo(tmp_path)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
-    assert ctx["coverage_gate"]["enforced"] is False
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
+    assert ctx["coverage_gate"]["configured"] is False
     assert ctx["coverage_gate"]["gates"] == []
 
-    (repo / ".coveragerc").write_text("[report]\nfail_under = 80\n")
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    (repo / ".coveragerc").write_text("[report]\nfail_under = 80\n", encoding="utf-8")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     gate = ctx["coverage_gate"]["gates"][0]
-    assert ctx["coverage_gate"]["enforced"] is True
+    assert ctx["coverage_gate"]["configured"] is True
     assert (gate["file"], gate["line"], gate["threshold"]) == (".coveragerc", 2, 80.0)
 
 
@@ -357,9 +363,9 @@ def test_plugin_version_in_ctx(tmp_path: Path) -> None:
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 0, "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert "plugin_version" in ctx
     assert isinstance(ctx["plugin_version"], str)
     assert ctx["plugin_version"].count(".") >= 1
@@ -369,7 +375,7 @@ def test_config_excludes_apply_to_all_scans(tmp_path: Path) -> None:
     """`.assess/config.toml` excludes are loaded once by the orchestrator
     and applied uniformly to the doc graph, doc staleness, and liveness
     scan. A `regulatory-raw/` dir vanishes from every layer's view, not
-    just the treemap. This is the single load-bearing test for the
+    just the treemap. This is the single essential test for the
     consistent-excludes design - if it passes, the schema rename and the
     per-scan plumbing are wired correctly end-to-end."""
     repo = _minimal_repo(tmp_path)
@@ -386,7 +392,7 @@ def test_config_excludes_apply_to_all_scans(tmp_path: Path) -> None:
     (repo / "regulatory-raw" / "notes.md").write_text("ref data note\n", encoding="utf-8")
     (repo / "regulatory-raw" / "loader.py").write_text("x = 1\n", encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-29")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-29")
 
     # Doc graph: only README.md is counted.
     assert ctx["doc_graph"]["doc_count"] == 1
@@ -415,7 +421,7 @@ def test_test_pressure_passes_hotspots_as_hot_files(tmp_path: Path, monkeypatch)
         ],
         "top_complex": [{"path": "src/hot.py", "ccn": 20}],
         "top_large": [{"path": "src/hot.py", "loc": 500}],
-    }))
+    }), encoding="utf-8")
     captured = {}
 
     def fake_scan(repo_root, hot_files=None, opt_in=False, coverage_data=None):
@@ -423,15 +429,16 @@ def test_test_pressure_passes_hotspots_as_hot_files(tmp_path: Path, monkeypatch)
         captured["opt_in"] = opt_in
         return {"mutation_config_present": False, "cheap_heuristics": {}}
 
-    monkeypatch.setattr(assess_core, "scan_test_pressure", fake_scan)
-    build_run_context(repo_root=repo, run_date="2026-05-29")
+    monkeypatch.setattr(core_scans, "scan_test_pressure", fake_scan)
+    build_and_publish_run(repo_root=repo, run_date="2026-05-29")
     assert captured["hot_files"] == ["src/hot.py"]
     assert captured["opt_in"] is False  # read-only by default
 
 
 def test_core_always_writes_deterministic_badge_linking_to_report(tmp_path: Path) -> None:
-    """The shipped badge is the deterministic findings form, written on every
-    run and linking to the report - never an LLM-authored score number."""
+    """The shipped badge is the deterministic headline summary (the Step and the
+    verified tally, #747), written on every run and linking to the report -
+    never an LLM-authored score number."""
     repo = tmp_path / "repo"
     repo.mkdir()
     assess_dir = repo / ".assess"
@@ -441,11 +448,13 @@ def test_core_always_writes_deterministic_badge_linking_to_report(tmp_path: Path
         "top_hotspots": [], "top_complex": [], "top_large": [],
     }), encoding="utf-8")
 
-    build_run_context(repo_root=repo, run_date="2026-06-12")
+    build_and_publish_run(repo_root=repo, run_date="2026-06-12")
     badge = json.loads((assess_dir / "badge.json").read_text(encoding="utf-8"))
     assert badge["label"] == "AI-readiness"
-    assert "findings" in badge["message"]        # deterministic form
-    assert "/8" not in badge["message"]           # no LLM score fraction
+    ctx = json.loads((assess_dir / "run-context.json").read_text(encoding="utf-8"))
+    assert badge["message"] == ctx["headline"]["summary"]  # deterministic form
+    assert badge["message"].startswith("Step ")
+    assert "/8" not in badge["message"]           # no layered score fraction
     assert badge["link"] == "./assess-report.md"  # funnels to the report
 
     # A stale LLM-scored badge from a prior run is overwritten by the
@@ -454,9 +463,9 @@ def test_core_always_writes_deterministic_badge_linking_to_report(tmp_path: Path
         "schemaVersion": 1, "label": "AI-readiness",
         "message": "7.0/8 · AI-Native", "color": "brightgreen",
     }), encoding="utf-8")
-    build_run_context(repo_root=repo, run_date="2026-06-13")
+    build_and_publish_run(repo_root=repo, run_date="2026-06-13")
     badge2 = json.loads((assess_dir / "badge.json").read_text(encoding="utf-8"))
-    assert "findings" in badge2["message"]
+    assert badge2["message"] == badge["message"]
     assert badge2["message"] != "7.0/8 · AI-Native"
     assert badge2["link"] == "./assess-report.md"
 
@@ -506,9 +515,11 @@ def test_run_opt_in_mutation_rewrites_test_pressure(tmp_path: Path, monkeypatch)
 
     captured: dict = {}
 
-    def fake_scan(repo_root, hot_files=None, opt_in=False, coverage_data=None):
+    def fake_scan(repo_root, hot_files=None, opt_in=False, coverage_data=None,
+                  budget_seconds=None):
         captured["hot_files"] = hot_files
         captured["opt_in"] = opt_in
+        captured["budget_seconds"] = budget_seconds
         return {
             "available": True,
             "mutation_run": True,
@@ -523,10 +534,14 @@ def test_run_opt_in_mutation_rewrites_test_pressure(tmp_path: Path, monkeypatch)
         }
 
     monkeypatch.setattr(assess_core, "scan_test_pressure", fake_scan)
+    (repo / ".assess" / "config.toml").write_text(
+        "[mutation]\nbudget_seconds = 1200\n", encoding="utf-8")
     rc = assess_core.run_opt_in_mutation(repo)
     assert rc == 0
-    # Scoped to the focus targets, with the bounded pass enabled.
+    # Scoped to the focus targets, with the bounded pass enabled, within the
+    # repository's configured budget (#1762).
     assert captured["opt_in"] is True
+    assert captured["budget_seconds"] == 1200
     assert captured["hot_files"] == ["src/b.py", "src/c.py"]
     # test_pressure block rewritten in place with the mutation results.
     ctx = json.loads(ctx_path.read_text(encoding="utf-8"))
@@ -600,31 +615,31 @@ def test_run_opt_in_mutation_degrades_on_scan_failure(tmp_path: Path, monkeypatc
 
 def test_run_context_carries_run_id_and_schema_version(tmp_path: Path) -> None:
     repo = _minimal_repo(tmp_path)
-    ctx = build_run_context(repo_root=repo, run_date="2026-07-07")
-    assert ctx["artifact_schema_version"] == artifact_schema.ARTIFACT_SCHEMA_VERSION == "1.4.0"
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-07-07")
+    assert ctx["artifact_schema_version"] == artifact_schema.ARTIFACT_SCHEMA_VERSION == "1.46.0"
     # run_id shape: YYYYMMDDHHMMSS-<8 hex>
     run_id = ctx["run_id"]
     stamp, _, suffix = run_id.partition("-")
     assert len(stamp) == 14 and stamp.isdigit()
     assert len(suffix) == 8 and all(c in "0123456789abcdef" for c in suffix)
     # The same id is persisted to run-context.json on disk.
-    on_disk = json.loads((repo / ".assess" / "run-context.json").read_text())
+    on_disk = json.loads((repo / ".assess" / "run-context.json").read_text(encoding="utf-8"))
     assert on_disk["run_id"] == run_id
-    assert on_disk["artifact_schema_version"] == "1.4.0"
+    assert on_disk["artifact_schema_version"] == "1.46.0"
 
 
 def test_run_context_run_id_is_unique_per_run(tmp_path: Path) -> None:
     repo = _minimal_repo(tmp_path)
-    a = build_run_context(repo_root=repo, run_date="2026-07-07")["run_id"]
-    b = build_run_context(repo_root=repo, run_date="2026-07-07")["run_id"]
+    a = build_and_publish_run(repo_root=repo, run_date="2026-07-07")["run_id"]
+    b = build_and_publish_run(repo_root=repo, run_date="2026-07-07")["run_id"]
     assert a != b
 
 
 def test_run_context_run_id_stamped_on_badge(tmp_path: Path) -> None:
     """The deterministic fallback badge carries the run_id (no prior badge)."""
     repo = _minimal_repo(tmp_path)
-    ctx = build_run_context(repo_root=repo, run_date="2026-07-07")
-    badge = json.loads((repo / ".assess" / "badge.json").read_text())
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-07-07")
+    badge = json.loads((repo / ".assess" / "badge.json").read_text(encoding="utf-8"))
     assert badge["run_id"] == ctx["run_id"]
 
 
@@ -641,13 +656,13 @@ def test_override_contradiction_fires_finding_end_to_end(git_repo) -> None:
     _write_min_stats(repo / ".assess")
     (repo / "notes").mkdir()
     for i in range(12):
-        (repo / "notes" / f"n{i}.md").write_text(f"# Note {i}\n")
+        (repo / "notes" / f"n{i}.md").write_text(f"# Note {i}\n", encoding="utf-8")
     (repo / "CLAUDE.md").write_text(
         "# KB\n\n<!-- assess-archetype: software -->\n"
-    )
+    , encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-07-07")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-07-07")
     arch = ctx["archetype"]
     assert arch["archetype"] == "software"  # override wins
     assert arch["override_contradicts_signals"] is True
@@ -665,11 +680,11 @@ def test_no_override_no_contradiction_finding_end_to_end(git_repo) -> None:
     repo, commit = git_repo
     (repo / ".assess").mkdir()
     _write_min_stats(repo / ".assess")
-    (repo / "app.py").write_text("def f():\n    return 1\n")
-    (repo / "pyproject.toml").write_text("[project]\nname='app'\n")
+    (repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_text("[project]\nname='app'\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-07-07")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-07-07")
     assert ctx["archetype"]["override_contradicts_signals"] is False
     finding = next(
         f for f in ctx["derived_findings"]
@@ -684,41 +699,83 @@ def _gap_repo(tmp_path: Path, *, lcov: bool, linked_docs: int) -> Path:
     (repo / "src").mkdir(parents=True)
     (repo / "docs").mkdir()
     for name in ("zeta", "mid"):
-        (repo / "src" / f"{name}.py").write_text("v = 1\n")
+        (repo / "src" / f"{name}.py").write_text("v = 1\n", encoding="utf-8")
     readme = ["# Fixture", ""]
     for n in range(9):
-        (repo / "docs" / f"d{n}.md").write_text(f"# d{n}\n")
+        (repo / "docs" / f"d{n}.md").write_text(f"# d{n}\n", encoding="utf-8")
         if n < linked_docs:
             readme.append(f"- [d{n}](docs/d{n}.md)")
-    (repo / "README.md").write_text("\n".join(readme) + "\n")
+    (repo / "README.md").write_text("\n".join(readme) + "\n", encoding="utf-8")
     if lcov:
-        (repo / "lcov.info").write_text("SF:src/zeta.py\nLF:1\nLH:1\nend_of_record\n")
+        (repo / "lcov.info").write_text("SF:src/zeta.py\nLF:1\nLH:1\nend_of_record\n", encoding="utf-8")
     (repo / ".assess").mkdir()
     (repo / ".assess" / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 2, "loc": {}, "ccn": {}, "top_complex": [], "top_large": [],
         "top_hotspots": [{"path": f"src/{n}.py", "loc": 1, "ccn": 1.0, "commits": 1}
                          for n in ("zeta", "mid")],
-    }))
+    }), encoding="utf-8")
     return repo
 
 
 def test_run_context_gap_actions_coverage_first_names_hotspots(tmp_path: Path) -> None:
-    ctx = build_run_context(repo_root=_gap_repo(tmp_path, lcov=False, linked_docs=9),
+    ctx = build_and_publish_run(repo_root=_gap_repo(tmp_path, lcov=False, linked_docs=9),
                             run_date="2026-05-22")
     assert [g["signal"] for g in ctx["gap_actions"]] == ["coverage_report"]
     assert sorted(ctx["gap_actions"][0]["paths"]) == ["src/mid.py", "src/zeta.py"]
 
 
 def test_run_context_gap_actions_empty_with_coverage_and_reachable_docs(tmp_path: Path) -> None:
-    ctx = build_run_context(repo_root=_gap_repo(tmp_path, lcov=True, linked_docs=9),
+    ctx = build_and_publish_run(repo_root=_gap_repo(tmp_path, lcov=True, linked_docs=9),
                             run_date="2026-05-22")
     assert ctx["gap_actions"] == []
 
 
 def test_run_context_gap_actions_flags_low_doc_reachability(tmp_path: Path) -> None:
-    ctx = build_run_context(repo_root=_gap_repo(tmp_path, lcov=True, linked_docs=2),
+    ctx = build_and_publish_run(repo_root=_gap_repo(tmp_path, lcov=True, linked_docs=2),
                             run_date="2026-05-22")
     assert ctx["doc_graph"]["reachability_pct"] == 0.3
     gaps = ctx["gap_actions"]
     assert [g["signal"] for g in gaps] == ["doc_graph"]
     assert "docs/d8.md" in gaps[0]["paths"]
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# build_run_context has no file-system side effects (contract I557-1, #660)
+# ════════════════════════════════════════════════════════════════════════════
+
+def _tree(repo: Path) -> list[str]:
+    return sorted(
+        str(p.relative_to(repo)) for p in repo.rglob("*")
+        if p.is_file() and ".git" not in p.relative_to(repo).parts
+    )
+
+
+def test_build_run_context_writes_nothing_on_a_fresh_repo(git_repo) -> None:
+    """Called directly on a fresh committed repo with no .assess directory,
+    build_run_context returns the context and creates no file: the publish step
+    (index.md, log.md, badge.json, findings.json, run-context.json) is
+    ``publish_run``'s, run by ``build_and_publish_run`` and ``main``."""
+    repo, commit = git_repo
+    (repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (repo / "CLAUDE.md").write_text("# Proj\n", encoding="utf-8")
+    commit("init")
+    before = _tree(repo)
+
+    ctx = build_run_context(repo_root=repo, run_date="2026-11-20", non_interactive=True)
+
+    assert ctx["derived_findings"] is not None
+    assert not (repo / ".assess").exists()
+    assert _tree(repo) == before
+
+
+def test_build_and_publish_run_writes_the_artifacts(git_repo) -> None:
+    repo, commit = git_repo
+    (repo / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    commit("init")
+
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-11-20", non_interactive=True)
+
+    assess = repo / ".assess"
+    for name in ("run-context.json", "index.md", "log.md", "badge.json", "findings.json"):
+        assert (assess / name).is_file(), name
+    assert ctx["log_integrity"]["valid"] is True

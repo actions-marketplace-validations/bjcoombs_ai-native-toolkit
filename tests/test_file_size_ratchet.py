@@ -1,7 +1,7 @@
 """File-size ratchet: Python files under the configured roots may shrink, not grow.
 
-Guards the accretion tendency named in the North star (CLAUDE.md, in full in
-docs/contributing/north-star.md): an agent appends feature after feature
+Guards the accretion tendency named in the Goal section (CLAUDE.md, in full in
+docs/contributing/goal.md): an agent appends feature after feature
 and nothing in that loop asks for a split, so files only grow. Every Python
 file under the roots in `.file-size-ratchet.toml` gets `default_limit` lines;
 a file already over it is allowlisted with its line count as its ceiling.
@@ -130,6 +130,14 @@ def test_config_entries_are_well_formed() -> None:
         f"Each [ceilings] entry in {CONFIG_NAME} needs an integer `lines` and a "
         f"non-empty one-line `reason`, nothing else: {bad}"
     )
+
+
+def test_roots_cover_the_fleet_and_marathon_scripts() -> None:
+    # #1214: fleet.py reached 863 lines while skills/fleet sat outside every root.
+    roots = load_config()["roots"]
+    for root in ("skills/fleet", "skills/marathon", "skills/doc-contradictions", "skills/issues"):
+        assert root in roots, f"{CONFIG_NAME} `roots` must cover {root}"
+        assert python_files(REPO, [root]), f"no Python files found under {root}"
 
 
 def test_python_files_stay_within_their_size_limit() -> None:

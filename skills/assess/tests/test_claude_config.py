@@ -1,4 +1,4 @@
-"""Tests for lib/claude_config.py - legacy commands and ignored frontmatter.
+"""Tests for lib/instructions/claude_config.py - legacy commands and ignored frontmatter.
 
 Claude Code drops an unrecognised frontmatter field without an error, so each
 test plants one kind of silently-ignored configuration and checks the scan names
@@ -12,10 +12,11 @@ from pathlib import Path
 
 import pytest
 
-import lib.scan_registry as reg
-from assess_core import build_run_context
-from lib.claude_config import FileKind, check_file, parse_frontmatter, scan_claude_config
-from lib.claude_config_fields import (
+import lib.run.scan_registry as reg
+from assess_core import build_and_publish_run
+from lib.run.run_scope import Scope
+from lib.instructions.claude_config import FileKind, check_file, parse_frontmatter, scan_claude_config
+from lib.instructions.claude_config_fields import (
     AGENT_FIELDS,
     COMMAND_FIELDS,
     SKILL_FIELDS,
@@ -362,6 +363,7 @@ def test_root_skill_md_plugin_loads_as_a_single_skill(tmp_path: Path) -> None:
     assert [f["file"] for f in scan_claude_config(tmp_path)["findings"]] == []
 
 
+@pytest.mark.needs_symlink
 def test_symlinked_project_skills_are_reported_once(tmp_path: Path) -> None:
     _write(tmp_path, ".claude-plugin/plugin.json", '{"name": "p"}')
     _write(tmp_path, "skills/s/SKILL.md", _fm("bogus: 1"))
@@ -395,9 +397,9 @@ def test_scope_reads_the_subtree_config_with_repo_relative_paths(tmp_path: Path)
     _write(tmp_path, ".claude/agents/root.md", _fm("color: indigo"))
     _write(tmp_path, "svc/.claude/agents/svc.md", _fm("color: indigo"))
     _write(tmp_path, "other/.claude/agents/other.md", _fm("color: indigo"))
-    block = scan_claude_config(tmp_path, scope=tmp_path / "svc")
+    block = scan_claude_config(tmp_path, scope=Scope.of(tmp_path, Path("svc")))
     assert [f["file"] for f in block["findings"]] == ["svc/.claude/agents/svc.md"]
-    assert scan_claude_config(tmp_path, scope=tmp_path / "other" / ".claude" / "agents")[
+    assert scan_claude_config(tmp_path, scope=Scope.of(tmp_path, Path("other/.claude/agents")))[
         "available"] is False
 
 
@@ -429,7 +431,7 @@ def _run_context_without(repo: Path, drop: bool) -> dict:
     original = reg.SCANS
     reg.SCANS = specs
     try:
-        build_run_context(repo_root=repo, run_date="2026-10-08")
+        build_and_publish_run(repo_root=repo, run_date="2026-10-08")
     finally:
         reg.SCANS = original
     return json.loads((repo / ".assess" / "run-context.json").read_text(encoding="utf-8"))
@@ -452,6 +454,7 @@ def test_unconfigured_repo_run_context_is_unchanged_but_for_the_block(git_repo) 
     assert "claude_config" not in without
     for ctx in (without, with_block):
         ctx.pop("run_id")
+        ctx.pop("timings")  # wall time differs on every run (#1380)
         ctx.pop("claude_config", None)
     assert json.dumps(without, indent=2) == json.dumps(with_block, indent=2)
 
@@ -461,7 +464,43 @@ def test_build_run_context_carries_the_block_for_a_scoped_run(git_repo) -> None:
     _write(repo, "svc/.claude/agents/a.md", _fm("color: indigo"))
     _write(repo, "svc/app.py", "x = 1\n")
     commit("init")
-    ctx = build_run_context(repo_root=repo, run_date="2026-10-08", scope=Path("svc"))
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-10-08", scope=Path("svc"))
     block = ctx["claude_config"]
     assert block["available"] is True
     assert _rows(block) == [("unsupported_value", "svc/.claude/agents/a.md", 2, "color", "indigo")]
+
+
+# --- a key's whole scalar (#1544) ---------------------------------------------
+
+@pytest.mark.parametrize(("body", "text"), [
+    ("description:\n  Use when the text\n  sits below the key.", "Use when the text sits below the key."),
+    ("description: >\n  folded\n  lines", "folded lines"),
+    ("description: >-\n  folded\n  lines", "folded lines"),
+    ("description: |\n  one\n  # kept\n  two", "one\n# kept\ntwo"),
+    ("description: first\n  second # note", "first second"),
+    ("description: \"a\n  b\" # note", "a b"),
+    ("description: 'it''s\n  here'", "it's here"),
+    ("description: one line", "one line"),
+    ("description: >\n", None),
+    ("description:", None),
+])
+def test_a_key_reads_its_whole_scalar(body: str, text: str | None) -> None:
+    fm = parse_frontmatter(_fm("name: x", body))
+    assert fm is not None and fm.errors == []
+    (entry,) = [e for e in fm.entries if e.key == "description"]
+    assert entry.text == text
+
+
+def test_a_nested_map_or_list_has_no_scalar_text() -> None:
+    fm = parse_frontmatter(_fm("hooks:", "  PreToolUse:", "    - command: x", "tools:", "  - Read"))
+    assert fm is not None
+    assert [(e.key, e.value, e.text, [c.key for c in e.children]) for e in fm.entries] == [
+        ("hooks", None, None, ["PreToolUse"]), ("tools", None, None, [])]
+
+
+def test_the_first_line_value_and_the_findings_do_not_move() -> None:
+    """``value`` stays the first line, so a wrapped value is checked and reported as before."""
+    fm = parse_frontmatter(_fm("description:", "  below", "color: >", "  indigo"))
+    assert fm is not None
+    assert [(e.key, e.value) for e in fm.entries] == [("description", None), ("color", "<block scalar>")]
+    assert check_file("a.md", "agent", "project", _fm("name: a", "description:", "  below")) == []

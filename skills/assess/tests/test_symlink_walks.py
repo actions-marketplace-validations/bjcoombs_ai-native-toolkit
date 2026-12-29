@@ -11,9 +11,16 @@ from pathlib import Path
 import pytest
 
 from lib.test_pressure.common import _iter_files
-from test_complexity_treemap import _load_treemap
+from test_complexity_treemap import stubbed_treemap
+from assess_test_support import TOOLKIT_ROOT, skip_without_symlinks
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = TOOLKIT_ROOT
+
+
+@pytest.fixture(scope="module")
+def treemap():
+    with stubbed_treemap() as mod:
+        yield mod
 
 
 def _linked_repo(root: Path) -> Path:
@@ -22,17 +29,17 @@ def _linked_repo(root: Path) -> Path:
     (pkg / "scripts" / "lib" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "scripts" / "lib" / "a.py").write_text("def f():\n    return 1\n",
                                                   encoding="utf-8")
+    skip_without_symlinks()
     (pkg / "src").symlink_to("scripts")
     return pkg / "scripts" / "lib" / "a.py"
 
 
 def test_treemap_counts_a_file_reached_through_a_link_once(
-        tmp_path: Path, monkeypatch) -> None:
+        treemap, tmp_path: Path, monkeypatch) -> None:
     """Even a walker that follows the link (both spellings reported) leaves
     one treemap entry, because lizard and scc results are keyed by resolved
     path."""
     real = _linked_repo(tmp_path)
-    treemap = _load_treemap()
     spellings = [real, tmp_path / "pkg" / "src" / "lib" / "a.py"]
     fake = [types.SimpleNamespace(filename=str(p), nloc=2, function_list=[
         types.SimpleNamespace(cyclomatic_complexity=1, name="f")]) for p in spellings]
@@ -96,10 +103,10 @@ def test_scratch_git_never_touches_an_inherited_repository(
     mutmut3._snapshot_git(dest, time.monotonic() + 60)
     assert (user / ".git" / "index").read_bytes() == index_before
     head = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=user,
-                          env=clean, capture_output=True, text=True, check=False)
+                          env=clean, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False)
     assert head.returncode != 0  # no snapshot commit landed in the user's repo
     log = subprocess.run(["git", "log", "--format=%s"], cwd=dest, env=clean,
-                         capture_output=True, text=True, check=False)
+                         capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False)
     assert log.stdout.strip() == "snapshot"
 
 
@@ -130,6 +137,7 @@ def test_scratch_copy_keeps_a_tracked_directory_link(tmp_path: Path) -> None:
     assert (fallback / "pkg" / "src" / "lib" / "a.py").is_file()
 
 
+@pytest.mark.needs_symlink
 def test_scratch_copy_never_links_back_into_the_assessed_tree(tmp_path: Path) -> None:
     """A link out of the repository (absolute, or climbing past its root)
     would let a suite write through the copy into real files: a file target is
@@ -146,7 +154,7 @@ def test_scratch_copy_never_links_back_into_the_assessed_tree(tmp_path: Path) ->
     real = _linked_repo(repo)
     (repo / "abs_dir").symlink_to(outside / "data")
     (repo / "abs_file").symlink_to(outside / "note.txt")
-    (repo / "pkg" / "up_file").symlink_to("../../outside/note.txt")
+    (repo / "pkg" / "up_file").symlink_to(Path("..", "..", "outside", "note.txt"))  # native separators
     (repo / "pkg" / "in_file").symlink_to(real)  # absolute but inside the repo
     for cmd in (["init", "-q"], ["add", "-A"]):
         subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
@@ -155,7 +163,7 @@ def test_scratch_copy_never_links_back_into_the_assessed_tree(tmp_path: Path) ->
     assert mutmut3._copy_repo(repo, dest) is True
     assert not (dest / "abs_dir").exists() and not (dest / "abs_dir").is_symlink()
     for rel in ("abs_file", "pkg/up_file"):
-        assert not (dest / rel).is_symlink() and (dest / rel).read_text() == "n"
+        assert not (dest / rel).is_symlink() and (dest / rel).read_text(encoding="utf-8") == "n"
     in_file = dest / "pkg" / "in_file"
     assert in_file.is_symlink() and not Path(os.readlink(in_file)).is_absolute()
     assert in_file.resolve() == (dest / "pkg" / "scripts" / "lib" / "a.py").resolve()

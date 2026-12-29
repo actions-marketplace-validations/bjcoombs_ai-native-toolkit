@@ -1,4 +1,4 @@
-"""Tests for the doc graph's link pass (``lib.doc_links``), called directly
+"""Tests for the doc graph's link pass (``lib.docs.doc_links``), called directly
 rather than through ``build_doc_graph``."""
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import networkx as nx
 
-from lib.doc_links import INLINE_CODE_RE, harvest_links, strip_fenced_lines
+from lib.docs.doc_links import INLINE_CODE_RE, harvest_links, strip_fenced_lines
 
 DOC_EXTS = {".md"}
 CODE_EXTS = {".py"}
@@ -25,10 +25,10 @@ def _harvest(root: Path, files: dict[str, str]):
     docs = sorted(p for rel, p in paths.items() if Path(rel).suffix in DOC_EXTS)
     texts = {d: d.read_text(encoding="utf-8") for d in docs}
     graph = nx.DiGraph()
-    graph.add_nodes_from(str(d.relative_to(root)) for d in docs)
+    graph.add_nodes_from(d.relative_to(root).as_posix() for d in docs)
 
     def rel(p: Path) -> str:
-        return str(p.relative_to(root))
+        return p.relative_to(root).as_posix()
 
     harvest = harvest_links(
         docs, texts, root, graph, rel, doc_exts=DOC_EXTS, code_exts=CODE_EXTS,

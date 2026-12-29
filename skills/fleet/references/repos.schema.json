@@ -1,0 +1,2706 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bjcoombs/ai-native-toolkit/skills/fleet/references/repos.schema.json",
+  "title": "fleet repository row",
+  "description": "One line of repos.jsonl written by skills/fleet/scripts/fleet.py. A failed row has a reason token and null signals_schema_version, scans, active, head_sha, dirty and dirty_reason. An ok row's active says whether its HEAD was committed inside the run's window; head_sha is the HEAD it measured and dirty says whether tracked files differed from it, in which case HEAD's committed tree was scanned (untracked files, .assess/ outputs and a submodule's own edits never count). dirty is null on an ok row only when the state is unknown, and dirty_reason then says why: no_commit (scanned in place), status_error, index_read_error, sparse_checkout, skip_worktree or assume_unchanged (git status never compares those entries); with a HEAD, an unknown state is scanned from the committed tree like a dirty one. A clean row's dirty_reason is submodule_dirty when a submodule held uncommitted tracked edits: the checkout was scanned in place, those edits included. Generated from lib/fleet/runner.py by lib/fleet/fleet_schema.py.",
+  "type": "object",
+  "properties": {
+    "fleet_row_version": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "group": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "failed"
+      ]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(missing_checkout|not_a_git_work_tree|scan_timeout|invalid_output|scan_error|committed_tree_error|scan_exit_-?[0-9]+)$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signals_schema_version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "scans": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "if": {
+              "properties": {
+                "available": {
+                  "const": false
+                }
+              },
+              "required": [
+                "available"
+              ]
+            },
+            "then": {
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable, usually 'code: sentence'; only blocks with a named entry list their codes. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            }
+          },
+          "properties": {
+            "review_automation": {
+              "type": "object",
+              "description": "AI review in CI (lib/ci/review_automation.py): present is true when a git-tracked CI step, GitLab component or include, or AI review app config runs an AI review; kinds names which (ci_action, ci_component, config_file).",
+              "properties": {
+                "present": {
+                  "type": "boolean"
+                },
+                "kinds": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "ci_action",
+                      "ci_component",
+                      "config_file"
+                    ]
+                  }
+                }
+              }
+            },
+            "agent_consistency": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Cross-agent instruction consistency (lib/instructions/agent_consistency.py): the root instruction files of every agent system present at HEAD (Claude Code, AGENTS.md, Copilot, Cursor, Windsurf, Cline, Aider, Junie, Amazon Q, Kiro, Continue, Zed), the check commands and thresholds they disagree on, and how each links to one canonical file.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "systems": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "Agent system ids (lib/instructions/agent_systems.py SYSTEMS)."
+                },
+                "systems_total": {
+                  "type": "integer",
+                  "description": "Agent systems with a root instruction file."
+                },
+                "applicable": {
+                  "type": "boolean",
+                  "description": "False with fewer than two systems: nothing to agree with."
+                },
+                "canonical": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The canonical file: AGENTS.md when present, else the first root file in system order; null with no instruction file."
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "system": {
+                        "type": "string"
+                      },
+                      "link": {
+                        "enum": [
+                          "canonical",
+                          "symlink",
+                          "import",
+                          "pointer",
+                          "config_read",
+                          "mirror",
+                          "independent"
+                        ]
+                      }
+                    }
+                  },
+                  "description": "Each root-context instruction file, its system and how it links to the canonical."
+                },
+                "divergences": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "command",
+                          "threshold"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "The command, or the threshold keyword; dropped from counts-only output."
+                      },
+                      "named_in": {
+                        "type": [
+                          "array",
+                          "integer"
+                        ],
+                        "description": "Agent system ids (lib/instructions/agent_systems.py SYSTEMS)."
+                      },
+                      "missing_from": {
+                        "type": [
+                          "array",
+                          "integer"
+                        ],
+                        "description": "Agent system ids (lib/instructions/agent_systems.py SYSTEMS)."
+                      },
+                      "stated": {
+                        "type": "array"
+                      }
+                    }
+                  },
+                  "description": "A command one system names and another does not, or a threshold two state differently."
+                },
+                "conflicts": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The agent-consistency row's level 1 signal: divergences; null when not applicable."
+                },
+                "unlinked": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The level 2 signal: systems not linked to the canonical file; null when not applicable."
+                },
+                "conflicts_reason": {
+                  "type": "string",
+                  "description": "fewer_than_two_systems beside a null conflicts: the tally reads the condition not applicable (#1407)."
+                },
+                "unlinked_reason": {
+                  "type": "string",
+                  "description": "fewer_than_two_systems beside a null unlinked: the tally reads the condition not applicable (#1407)."
+                },
+                "consistent": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "No divergence and every system linked; null when not applicable."
+                },
+                "next_steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "system": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "pointer": {
+                        "type": "string",
+                        "description": "The exact pointer line for the tool; dropped from counts-only output."
+                      },
+                      "symlink": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "A symlink command; null for Aider (config-only)."
+                      }
+                    }
+                  },
+                  "description": "One per unlinked system."
+                },
+                "not_read": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                }
+              }
+            },
+            "agent_outcome": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: shallow_clone (the checkout is a shallow clone, so a reverting or rewriting commit may be cut from the history read); shallow_unknown (git could not confirm the checkout is a full clone); not_a_repo (the path is not a git repository, or one with no commits); no_git (git is not installed where the scan ran); git_failed (a git read past the windowed log (a patch-id, numstat or blame read) failed on a repository the log could read); git_timeout (a git read took longer than the scan allows). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Revert and rework rate of the agent commits of the run window (lib/agent_outcome.py, issue #1085). Informational: no Step, count or headline reads it. The agent commits are those ai_usage counts in agent_either_commits (an AI-assistant trailer or an agent author). Reverted: a later commit's 'This reverts commit' message names it, or a later commit's diff is its exact inverse (equal git patch-id). Reworked: git blame, rework_days after the commit, no longer attributes some line it added to it. A share with nothing to divide by is null with a token reason.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "window": {
+                  "type": "string",
+                  "description": "The history window read, as in ai_usage."
+                },
+                "since": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The window as an absolute git --since bound; dropped in counts-only output."
+                },
+                "informational": {
+                  "type": "boolean",
+                  "description": "Always true: nothing scores this block."
+                },
+                "agent_rule": {
+                  "type": "string",
+                  "description": "Which commits count as agent commits (trailer_or_author)."
+                },
+                "agent_commits": {
+                  "type": "integer",
+                  "description": "Agent commits in the window."
+                },
+                "reverted_commits": {
+                  "type": "integer",
+                  "description": "Agent commits later reverted, by message or by inverse diff."
+                },
+                "reverted_by_message": {
+                  "type": "integer",
+                  "description": "Agent commits a 'This reverts commit' message names."
+                },
+                "reverted_by_restore": {
+                  "type": "integer",
+                  "description": "Agent commits a later commit's inverse diff undoes; a git revert usually counts here too."
+                },
+                "revert_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of agent commits later reverted; null when nothing was counted."
+                },
+                "revert_null_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why revert_share is null: no_agent_commits."
+                },
+                "rework_days": {
+                  "type": "integer",
+                  "description": "The rework span, in days after each agent commit."
+                },
+                "rework_observed_commits": {
+                  "type": "integer",
+                  "description": "Agent commits at least rework_days older than HEAD."
+                },
+                "rework_sampled_commits": {
+                  "type": "integer",
+                  "description": "Of those, the newest checked (at most 50)."
+                },
+                "reworked_commits": {
+                  "type": "integer",
+                  "description": "Sampled agent commits with an added line rewritten or removed within rework_days."
+                },
+                "rework_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of sampled agent commits reworked within rework_days; null when nothing was counted."
+                },
+                "rework_null_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why rework_share is null: no_agent_commits or none_old_enough."
+                },
+                "limits": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            },
+            "ai_usage": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Agent involvement in the commits of the run window (lib/history/ai_usage.py), counted from git history. An agent identity is matched by trailer (Co-Authored-By and similar) or by author against the accounts confirmed in [identities], the pinned agent rules and any [[ai_usage.agent_identities]] rules of --fleet-config. Counts are commits; shares are of total_commits. A lower bound: an agent that leaves no trace is not counted.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "window": {
+                  "type": "string",
+                  "description": "The history window read, for example 6mo."
+                },
+                "since": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The window as an absolute git --since bound (@<epoch>, counted back from HEAD's commit time); dropped in counts-only output."
+                },
+                "merge_rule": {
+                  "type": "string",
+                  "description": "How merge commits are treated (excluded: not counted)."
+                },
+                "total_commits": {
+                  "type": "integer",
+                  "description": "Commits in the window."
+                },
+                "agent_trailer_commits": {
+                  "type": "integer",
+                  "description": "Commits carrying an agent trailer."
+                },
+                "agent_trailer_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of commits carrying an agent trailer; null when nothing was counted."
+                },
+                "agent_authored_commits": {
+                  "type": "integer",
+                  "description": "Commits whose author an agent identity matches."
+                },
+                "agent_authored_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of commits whose author an agent identity matches; null when nothing was counted."
+                },
+                "agent_either_commits": {
+                  "type": "integer",
+                  "description": "Commits with an agent trailer or an agent author."
+                },
+                "agent_either_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of commits with an agent trailer or an agent author; null when nothing was counted."
+                },
+                "dependency_bot_commits": {
+                  "type": "integer",
+                  "description": "Commits by a dependency-update bot (Dependabot, Renovate); never counted as agent work."
+                },
+                "token_user_commits": {
+                  "type": "integer",
+                  "description": "Commits by a GitLab access-token user (project_<id>_bot_<hex>) not promoted to agent; a config rule or token_users_as_agents promotes one."
+                },
+                "agent_identity_rule_commits": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "Commits each [[ai_usage.agent_identities]] rule matched, a positional list in rule order; the rule patterns themselves are never written."
+                },
+                "identities_awaiting_confirmation": {
+                  "type": "integer",
+                  "description": "Accounts in the window that look automated (a [bot] suffix, a GitLab token user, a bot or AI tool name) and are neither classified in the [identities] config section nor counted by an agent rule (#765). A next step for the human, never a score; the accounts are listed only by scripts/identity_candidates.py."
+                },
+                "lower_bound": {
+                  "type": "boolean"
+                },
+                "covered_agents": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                },
+                "covered_author_agents": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                },
+                "limits": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            },
+            "change_census": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: not_requested (no --period was given, so no census was read); network (a headless run without --platform makes no GitHub or GitLab read); no_remote (the repository has no GitHub or GitLab remote, so there are no merged changes to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Every change merged in an absolute --period (lib/hosting/merged_census.py, #1668), read through gh or glab: the population for the auditor to sample. Fails closed: a capped listing, the call ceiling or a refused read sets population_complete false and every count null. Absent from a run without --period.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the census could not start."
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab"
+                  ],
+                  "description": "The platform read."
+                },
+                "population": {
+                  "type": "string",
+                  "enum": [
+                    "census"
+                  ],
+                  "description": "census: every change in the period, not the 30-change sample."
+                },
+                "period_start": {
+                  "type": "string",
+                  "description": "The period's first day, YYYY-MM-DD (UTC)."
+                },
+                "period_end": {
+                  "type": "string",
+                  "description": "The period's last day, YYYY-MM-DD, inclusive."
+                },
+                "population_complete": {
+                  "type": "boolean",
+                  "description": "True only when every page was read with no cap or error."
+                },
+                "incomplete_reason": {
+                  "type": "string",
+                  "description": "Why the census is incomplete: truncated, no_access, not_found, inconsistent or the CLI's reason code."
+                },
+                "census_calls": {
+                  "type": "integer",
+                  "description": "CLI calls the census made."
+                },
+                "census_call_ceiling": {
+                  "type": "integer",
+                  "description": "The most CLI calls a census makes."
+                },
+                "merged_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Changes merged in the period; null when incomplete."
+                },
+                "unlinked_change_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Changes with no closing issue reference (a mention in the body does not count); null when incomplete or a change's references were unread."
+                },
+                "independent_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes approved by a person other than the author (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "no_independent_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes without such an approval (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "bot_only_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes approved by other accounts, every one a bot (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "stale_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes whose people approved an older commit (null on GitLab) (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "approved_after_merge_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes first approved by a person after the merge (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "self_merged_unapproved_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes merged by their author with no such approval (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "bot_authored_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Census changes a bot authored (lib/hosting/approval_integrity.py, #1664); null when incomplete or an unknown account decides."
+                },
+                "reconciliation_complete": {
+                  "type": "boolean",
+                  "description": "True only when every first-parent default-branch commit in the period was matched to a change or found unlinked (lib/hosting/commit_reconcile.py, #1670)."
+                },
+                "reconciliation_incomplete_reason": {
+                  "type": "string",
+                  "description": "Why the reconciliation is incomplete: census_incomplete, truncated (the lookup ceiling or a second gateway error), shallow_clone, no_default_branch, git_error or the CLI's reason code."
+                },
+                "commit_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "First-parent default-branch commits whose committer date is in the period; null when the clone was unread. A commit made before the period and pushed in it keeps its earlier date and is not counted, so fetch first and read an unlinked count of 0 as no proof of no direct push."
+                },
+                "linked_commit_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Commits matched to a census change into the default branch by its merge commit or a per-commit lookup; null when incomplete."
+                },
+                "unlinked_commit_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Commits no merged change carried (a direct push); null when incomplete."
+                },
+                "bot_identity_unlinked_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Of the unlinked commits, those whose author is an [identities] bots account. They stay in unlinked_commit_count, since anyone can set an author address; null when incomplete."
+                },
+                "commit_lookups": {
+                  "type": "integer",
+                  "description": "REST calls made: the default-branch read and the per-commit lookups, retries included."
+                },
+                "commit_lookup_ceiling": {
+                  "type": "integer",
+                  "description": "The most REST calls a reconciliation makes."
+                }
+              }
+            },
+            "change_controls": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_remote (the repository has no GitHub or GitLab remote, so there are no branch settings to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "The branch settings an auditor tests (lib/hosting/change_controls.py, #1665), read through gh or glab for the default branch and each branch [change_controls] branches names. A platform block: a refused repository read is available false with a reason; a setting the token, scope or plan cannot read is null with its reason code, never false.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab"
+                  ],
+                  "description": "The platform read."
+                },
+                "configured": {
+                  "type": "boolean",
+                  "description": "True when [change_controls] branches named a branch."
+                },
+                "branches": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "The branch name; dropped in counts-only output."
+                      },
+                      "default": {
+                        "type": "boolean",
+                        "description": "True for the repository's default branch."
+                      },
+                      "pr_required": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "A change must arrive through a pull or merge request (a pull_request rule or required reviews on GitHub; no role may push on GitLab)."
+                      },
+                      "pr_required_reason": {
+                        "type": "string",
+                        "description": "Why pr_required is null (a reason code)."
+                      },
+                      "required_approvals": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Approvals a change needs: the larger of the ruleset and protection counts on GitHub, the largest covering approval rule on GitLab; null with tier_not_enforceable on GitLab Free."
+                      },
+                      "required_approvals_reason": {
+                        "type": "string",
+                        "description": "Why required_approvals is null (a reason code)."
+                      },
+                      "last_push_approval": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "The most recent pusher cannot approve (GitHub require_last_push_approval). Null with not_equivalent on GitLab (tier_not_enforceable on Free), which has no such setting: barring committers from approving still lets a person who pushed someone else's commits approve."
+                      },
+                      "last_push_approval_reason": {
+                        "type": "string",
+                        "description": "Why last_push_approval is null (a reason code)."
+                      },
+                      "dismiss_stale_reviews": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "A new push dismisses earlier approvals (GitHub dismiss_stale_reviews; GitLab reset_approvals_on_push)."
+                      },
+                      "dismiss_stale_reviews_reason": {
+                        "type": "string",
+                        "description": "Why dismiss_stale_reviews is null (a reason code)."
+                      },
+                      "required_status_checks": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Distinct status check contexts a merge waits for (GitHub only; null with not_supported on GitLab)."
+                      },
+                      "required_status_checks_reason": {
+                        "type": "string",
+                        "description": "Why required_status_checks is null (a reason code)."
+                      },
+                      "force_push_blocked": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "A force push to the branch is refused."
+                      },
+                      "force_push_blocked_reason": {
+                        "type": "string",
+                        "description": "Why force_push_blocked is null (a reason code)."
+                      },
+                      "deletion_blocked": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "The branch cannot be deleted by a push."
+                      },
+                      "deletion_blocked_reason": {
+                        "type": "string",
+                        "description": "Why deletion_blocked is null (a reason code)."
+                      },
+                      "enforce_admins": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "The rules bind administrators too: classic protection's flag, or with no classic protection whether a ruleset applies; null with mixed_sources when classic protection exempts administrators and a ruleset also applies (GitHub only; null with not_supported on GitLab)."
+                      },
+                      "enforce_admins_reason": {
+                        "type": "string",
+                        "description": "Why enforce_admins is null (a reason code)."
+                      },
+                      "bypass_defined": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "Some actor may bypass the rules: a listed bypass actor or allowance, or administrators when classic protection does not bind them and no ruleset applies; null when a ruleset's bypass list was not returned (it needs write access to the ruleset), or with mixed_sources when classic protection exempts administrators and a ruleset also applies."
+                      },
+                      "bypass_defined_reason": {
+                        "type": "string",
+                        "description": "Why bypass_defined is null (a reason code)."
+                      },
+                      "bypass_actor_count": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Actors allowed to bypass: ruleset bypass actors and classic bypass allowances on GitHub, push grants naming a user, group or deploy key on GitLab. A count, never a list."
+                      },
+                      "bypass_actor_count_reason": {
+                        "type": "string",
+                        "description": "Why bypass_actor_count is null (a reason code)."
+                      },
+                      "code_owner_review": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "A change needs a code owner's approval (the rules' require_code_owner_review or classic protection's require_code_owner_reviews; GitHub only, null with not_supported on GitLab)."
+                      },
+                      "code_owner_review_reason": {
+                        "type": "string",
+                        "description": "Why code_owner_review is null (a reason code)."
+                      },
+                      "code_owners_present": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "A CODEOWNERS file on the branch (root, .github/ or docs/) names an owner, read through the contents API for every branch, never from the checkout; false when none does, so a required code owner review has no one to ask (GitHub only, null with not_supported on GitLab)."
+                      },
+                      "code_owners_present_reason": {
+                        "type": "string",
+                        "description": "Why code_owners_present is null (a reason code)."
+                      }
+                    }
+                  },
+                  "description": "One entry per branch read, the default branch first."
+                }
+              }
+            },
+            "ci_checks": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Does CI run a test or lint check (lib/ci/ci_checks.py), read from the git-tracked CI files and the GitLab includes resolved offline (lib/ci/ci_includes.py: local files, and project or component files of clones in the --reposync-root). test_or_lint_configured is true when an own or included CI line runs one, false when none does and every include resolved, and null (unknown) when a CI file pulls jobs from a file this run could not read (an unresolved GitLab include, a reusable workflow in another repository); basis says which. Under --platform, a repository with an unresolved GitLab include also gets GitLab's merged configuration from the CI lint API (lib/hosting/gitlab_ci_lint.py), counted apart in merged_check_commands; a template resolved offline wins. enforced_check_runs (issue #775) is the same test with masked checks left out (|| true, continue-on-error: true, allow_failure: true, set +e without a re-raise; lib/ci/ci_masking.py) and checks off the ordinary triggers left out (lib/ci/ci_triggers.py); masked_check_commands and off_trigger_check_commands count the lines left out. lint_runs (issue #782) is the enforced test for lint lines only (Layer 3 level 1); a check target or script that may run a linter inside it reads null. CI files of other systems are not parsed (issues #787, #928): unread_ci_files counts them, and with no readable check one makes basis unread_ci_system and enforced_check_runs null (and lint_runs null with no readable lint line). The unread-CI paths, all relative to the repository root: Jenkinsfile, .circleci/config.yml, bitbucket-pipelines.yml, .travis.yml, azure-pipelines.yml, azure-pipelines.yaml, .azure-pipelines.yml, .azure-pipelines.yaml, .buildkite/pipeline.yml, .buildkite/pipeline.yaml, buildkite.yml, buildkite.yaml, .ci.yaml (Flutter Cocoon / LUCI), .prow.yaml, .zuul.yaml, .drone.yml, .woodpecker.yml, .cirrus.yml, appveyor.yml, .semaphore/semaphore.yml, cloudbuild.yaml, bitrise.yml and codemagic.yaml; any *.star or *.cfg file under infra/config/ (LUCI project configuration); any *.yml or *.yaml file under .azure/pipelines/, eng/pipelines/, .azure-pipelines/, azure-pipelines/ (Azure Pipelines) or .woodpecker/; and any file under zuul.d/ (lib/unread_ci.py). Off-repository CI (issue #928): under --platform, when more than half of the sampled merged pull requests carry a check run or commit status of a known external CI system (lib/external_ci.py, at most two GET calls per sampled pull request), the false cases read null with basis external_ci; offline, a root Prow OWNERS_ALIASES file with no CI file of any kind reads null with basis external_ci_marker. Neither earns credit.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "ci_files": {
+                  "type": "integer",
+                  "description": "CI configuration files read."
+                },
+                "check_commands": {
+                  "type": "integer",
+                  "description": "CI lines that run a test or lint check."
+                },
+                "included_files": {
+                  "type": "integer",
+                  "description": "CI files that pull jobs from elsewhere."
+                },
+                "included_check_commands": {
+                  "type": "integer",
+                  "description": "Lines of resolved included files that run a test or lint check."
+                },
+                "resolved_includes": {
+                  "type": "integer",
+                  "description": "Include items whose every file was read."
+                },
+                "unresolved_includes": {
+                  "type": "integer",
+                  "description": "Include items not read (status other than resolved)."
+                },
+                "includes": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "local",
+                          "project",
+                          "component",
+                          "template",
+                          "remote",
+                          "unknown"
+                        ],
+                        "description": "local, project, component, template, remote, or unknown (an include entry this reader cannot parse; status unparsed)."
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "gitlab_project:<path> or gitlab_component:<path>; null for the other kinds."
+                      },
+                      "status": {
+                        "enum": [
+                          "resolved",
+                          "toolkit_gate",
+                          "no_root",
+                          "not_cloned",
+                          "file_missing",
+                          "not_offline",
+                          "glob",
+                          "bad_path",
+                          "depth_limit",
+                          "file_limit",
+                          "unparsed",
+                          "ref_missing",
+                          "input_ref"
+                        ],
+                        "description": "resolved; toolkit_gate (the toolkit's own regression gate template, known to run no project tests); or why not: no_root, not_cloned, file_missing, not_offline (template, remote), glob, bad_path, depth_limit, file_limit, unparsed, ref_missing (a pin the clone does not hold), input_ref (a $[[ inputs.<name> ]] ref with no value known from the include's inputs or the spec default)."
+                      },
+                      "ref_basis": {
+                        "enum": [
+                          "ref",
+                          "head",
+                          "worktree",
+                          null
+                        ],
+                        "description": "How the file was read: at the pinned ref, at the clone's HEAD (no pin), or from the work tree; null when not resolved."
+                      },
+                      "depth": {
+                        "type": "integer",
+                        "description": "Include level: 1 for the repository's own include."
+                      },
+                      "rename": {
+                        "enum": [
+                          "followed",
+                          "checked",
+                          "not_checked",
+                          null
+                        ],
+                        "description": "A project or component with no clone at its written path (#1357): followed (read from the clone at the path GitLab's API answered under), checked (looked up, no clone at a new path) or not_checked (offline, or not answered); null for every other include."
+                      }
+                    }
+                  },
+                  "description": "One record per include item, nested includes after their parent; no file name or text."
+                },
+                "merged_config": {
+                  "enum": [
+                    "not_read",
+                    "not_needed",
+                    "read",
+                    "invalid",
+                    "unavailable"
+                  ],
+                  "description": "The CI lint API read: not_read (offline), not_needed (every include resolved offline), read, invalid (GitLab marked the configuration invalid) or unavailable."
+                },
+                "merged_config_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The reason code when merged_config is unavailable (no_access, not_found, not_gitlab, ...); null otherwise."
+                },
+                "merged_check_commands": {
+                  "type": "integer",
+                  "description": "Lines of the merged configuration that run a test or lint check; the text is never published."
+                },
+                "test_or_lint_configured": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "The CI test-or-lint signal: true, false, or null when included jobs may hold the check or a Maven run skips its tests."
+                },
+                "basis": {
+                  "enum": [
+                    "check_command",
+                    "merged_config",
+                    "included_jobs",
+                    "merged_config_partial",
+                    "unread_ci_system",
+                    "external_ci",
+                    "external_ci_marker",
+                    "check_target",
+                    "no_check_command",
+                    "no_ci"
+                  ],
+                  "description": "The reason for test_or_lint_configured: check_command or merged_config (true; the second when only the merged configuration ran a check), included_jobs or merged_config_partial (null; the second when the merged configuration was read with no check but may lack jobs: an include under rules:, or a trigger: child pipeline), check_target (null: no check, but a Maven or Gradle run with its tests skipped, mvn -DskipTests verify or ./gradlew check -x test, which may still run a lint task), unread_ci_system (false: no readable check, but a CI file of a system the scan does not parse is tracked), external_ci or external_ci_marker (false: no readable check, but CI runs off the repository; as enforced_basis), no_check_command or no_ci (false)."
+                },
+                "enforced_check_runs": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "True when a CI line runs a check that can fail its job on ordinary changes, null when none does but included jobs, unsettled triggers, a committed script the tree does not hold, a target whose recipe is not read, a CI system the scan does not parse or an external CI system may hold one, else false."
+                },
+                "enforced_basis": {
+                  "enum": [
+                    "enforced_check",
+                    "included_jobs",
+                    "unknown_trigger",
+                    "check_may_pass",
+                    "script_not_found",
+                    "check_target",
+                    "unread_ci_system",
+                    "external_ci",
+                    "external_ci_marker",
+                    "not_enforced",
+                    "no_check_command",
+                    "no_ci"
+                  ],
+                  "description": "The reason for enforced_check_runs: enforced_check (true), included_jobs, unknown_trigger, check_may_pass (a check whose failure the step may hide: pytest || echo failed, an if or while condition, an until loop that breaks out, a check before && with more of the step after it, a { } group or function called in such a position; issue #1008), script_not_found, check_target or unread_ci_system (null), external_ci (null: an external check context on merged changes under --platform; more than half of the sampled merged pull requests carry a check run or commit status of a known external CI system such as Buildkite, LUCI, Prow tide or Azure Pipelines, read with at most two GET calls per sampled pull request; it never gives credit), external_ci_marker (null: offline, a root Prow OWNERS_ALIASES file with no CI file present, neither a workflow, a .gitlab-ci.yml nor an unread CI file; an OWNERS file alone is not a marker), not_enforced, no_check_command or no_ci (false)."
+                },
+                "masked_check_commands": {
+                  "type": "integer",
+                  "description": "CI lines that run a check whose failure cannot fail the job."
+                },
+                "off_trigger_check_commands": {
+                  "type": "integer",
+                  "description": "Unmasked CI check lines whose workflow or job does not run on ordinary changes (workflow_dispatch or schedule only, a manual GitLab job)."
+                },
+                "enforced_test_runs": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Layer 5 level 1 (#1775): true when a CI line runs tests that can fail their job on ordinary changes, null when none does but an unread command or one of the enforced_check_runs null cases may run them, else false. A linter or type checker alone reads false."
+                },
+                "test_basis": {
+                  "enum": [
+                    "enforced_test",
+                    "included_jobs",
+                    "unknown_trigger",
+                    "check_may_pass",
+                    "script_not_found",
+                    "check_target",
+                    "unread_ci_system",
+                    "external_ci",
+                    "external_ci_marker",
+                    "not_enforced",
+                    "no_test_command",
+                    "no_ci"
+                  ],
+                  "description": "The reason for enforced_test_runs: as enforced_basis, with enforced_test (true) and no_test_command (false)."
+                },
+                "lint_runs": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Layer 3 level 1 (issue #782): true when a CI line runs a linter that can fail its job on ordinary changes (not --version or --help), or a step uses a known lint action (golangci-lint-action, ruff-action, super-linter, reviewdog) not set to install only (issue #893: ruff-action args --version, golangci-lint-action install-only true), null when none does but included jobs, a reviewdog step with no failing fail_level (it cannot fail its job), unsettled triggers, a lint script the tree does not hold or a check target or script that may lint inside it could hold one, or when the only static gate is a compiler run with warnings as errors or a .NET build's analysers (issue #926), else false. A formatter that rewrites files counts only when a later line of its job runs git diff --exit-code."
+                },
+                "lint_basis": {
+                  "enum": [
+                    "lint_command",
+                    "included_jobs",
+                    "merged_config_partial",
+                    "unknown_trigger",
+                    "check_may_pass",
+                    "script_not_found",
+                    "check_target",
+                    "unread_ci_system",
+                    "external_ci",
+                    "external_ci_marker",
+                    "analysers_in_build",
+                    "compiler_gate_only",
+                    "not_enforced",
+                    "no_lint_command",
+                    "no_ci"
+                  ],
+                  "description": "The reason for lint_runs: lint_command (true), included_jobs, merged_config_partial, unknown_trigger, check_may_pass, script_not_found, check_target, unread_ci_system, external_ci or external_ci_marker (null; as enforced_basis), analysers_in_build (null: a CI .NET build runs the analysers a committed Directory.Build.props or .csproj turns on with EnforceCodeStyleInBuild or AnalysisLevel; their severities live in .editorconfig, which the scan does not evaluate), compiler_gate_only (null: the only static gate is a compiler run with warnings as errors, such as mix compile --warnings-as-errors, -Werror or TreatWarningsAsErrors; issue #926), not_enforced, no_lint_command or no_ci (false)."
+                },
+                "unread_ci_files": {
+                  "type": "integer",
+                  "description": "Tracked CI files of systems the scan does not parse, at the unread-CI paths the block description lists; a count, never the paths."
+                }
+              }
+            },
+            "concurrency": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: short_history (the window holds fewer than 10 first-parent commits, too few for a share to mean anything); shallow_clone (the checkout is a shallow clone, so the merges read are cut short); shallow_unknown (git could not confirm the checkout is a full clone); not_a_repo (the path is not a git repository, or one with no commits); no_git (git is not installed where the scan ran); git_failed (a git read after the first (the merge log or the attribute read) failed on a repository the first read could open); git_timeout (a git read took longer than the scan allows). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "How often the same files change across merges (lib/history/concurrency.py, issue #985): the newest merge_sample first-parent commits of the run window, each file's share of them, the files at or above threshold, the median files per merge, the generated files touched (a linguist-generated attribute, a generated name or a generator header) and the registry fan-in of the files above threshold. Informational: no Step, count or headline reads it.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "window": {
+                  "type": "string",
+                  "description": "The history window read, as in ai_usage."
+                },
+                "since": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The window as an absolute git --since bound; dropped in counts-only output."
+                },
+                "informational": {
+                  "type": "boolean",
+                  "description": "Always true: nothing scores this block."
+                },
+                "merge_sample": {
+                  "type": "integer",
+                  "description": "The most first-parent commits read, newest first."
+                },
+                "merges": {
+                  "type": "integer",
+                  "description": "First-parent commits read: one per merged change on a squash-merge or merge-commit branch. Under a scope, only those that touched it, so every share is relative to them."
+                },
+                "threshold": {
+                  "type": "number",
+                  "description": "The touch share (0 to 1) a file is counted above at or past: 0.25, one merge in four."
+                },
+                "files_touched": {
+                  "type": "integer",
+                  "description": "Distinct files the merges changed."
+                },
+                "files_above_threshold": {
+                  "type": "integer",
+                  "description": "Files whose touch share is at or above threshold."
+                },
+                "max_touch_share": {
+                  "type": "number",
+                  "description": "The highest touch share of any file."
+                },
+                "median_files_per_merge": {
+                  "type": "number",
+                  "description": "Median files a merge changed."
+                },
+                "generated_files_touched": {
+                  "type": "integer",
+                  "description": "Distinct generated files the merges changed."
+                },
+                "generated_files_above_threshold": {
+                  "type": "integer",
+                  "description": "Generated files at or above threshold: generated churn."
+                },
+                "generated_diff_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of file changes that were to generated files; null when nothing was counted."
+                },
+                "generated_merge_share": {
+                  "type": "number",
+                  "description": "Share (0 to 1) of merges that changed a generated file."
+                },
+                "max_fan_in": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Most distinct top-level folders changed beside one file above threshold; null when no file is above it."
+                },
+                "fan_in_null_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why max_fan_in is null: none_above_threshold."
+                },
+                "hot_files": {
+                  "type": "array",
+                  "description": "The files above threshold (at most 20) with their touch share, generated flag and fan-in; empty in counts-only output, where files_above_threshold carries the count."
+                },
+                "limits": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            },
+            "coverage_gate": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Committed line-coverage thresholds (lib/testing/coverage_gate.py), read from config and CI files at HEAD, never from measured coverage. Each gate keeps its threshold as written beside threshold_percent, the same value as a percentage (a JaCoCo ratio 0.80 is 80).",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "configured": {
+                  "type": "boolean",
+                  "description": "True when any gate gates something (a non-zero threshold, or a null one from a tool default or a templated flag). Read from configuration text at HEAD; was enforced before issue #783. A root coverage.py gate listed on a scoped run whose hold on the scope is not resolved (unmeasured_reason root_coverage_config_unresolved, issue #1032) is not counted here."
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer"
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "form": {
+                        "type": "string"
+                      },
+                      "threshold": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "The threshold as written; null when not read (a template variable, a tool default)."
+                      },
+                      "unit": {
+                        "enum": [
+                          "percent",
+                          "ratio",
+                          "uncovered_count",
+                          "missed_ratio"
+                        ]
+                      },
+                      "threshold_percent": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "The threshold as a percentage: as written for percent, times 100 for ratio; null for uncovered_count, missed_ratio (a JaCoCo MISSEDRATIO maximum) or a threshold not read."
+                      },
+                      "metric": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "description": "Each gate found, with its file and 1-based line."
+                },
+                "max_threshold_percent": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "The highest non-null threshold_percent across the gates; null when no gate has one. An unresolved root gate on a scoped run (issue #1032) and a Codecov patch target (issue #882) are left out."
+                },
+                "threshold_meets_minimum": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "The Layer 6 level 1 signal: true when a counted gate's threshold_percent is at least 50; null (unknown) when none is but a counted gate's percentage was not read, or when a repository holding a go.mod or Cargo.toml has no gate of that language and none of at least 50 for another, or when a Codecov project status target is auto or missing, or the only Codecov status is a patch status, and no other gate decides it (issue #882), or when a scoped run cannot tell whether the root coverage.py floor governs the scope and that floor would change the reading (see unmeasured_reason); false otherwise. Gates counted are those enforced counts."
+                },
+                "unmeasured_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why threshold_meets_minimum is null when no gate of the repository's Go or Rust module is found: go_rust_gate_form_not_read when the repository holds a go.mod or Cargo.toml with no gate read for it and none of at least 50 percent for another language (issue #937), so its gate may be a script this scan does not read; root_coverage_config_unresolved on a scoped run when the repository root's coverage.py floor would change the reading but where CI runs coverage is not resolved (issue #1032); codecov_target_not_read when the only gate that could reach 50 percent is a Codecov project status with an auto, missing or non-numeric target, codecov_patch_only when it is a Codecov patch status, which bounds changed lines only (issue #882); null otherwise."
+                },
+                "enforced_meets_minimum": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "The Layer 6 level 1 signal (issue #921): threshold_meets_minimum with a CI run required. True when it is true and an enforced CI line (unmasked, on ordinary triggers; lib/ci/ci_masking.py, lib/ci/ci_triggers.py) passes a counted threshold of at least 50 itself or runs the tool that reads it; null when threshold_meets_minimum is null or the run cannot be told (see enforced_basis); false otherwise."
+                },
+                "enforced_basis": {
+                  "enum": [
+                    "ci_run",
+                    "no_gate",
+                    "threshold_below_minimum",
+                    "threshold_not_read",
+                    "unknown_trigger",
+                    "check_may_pass",
+                    "indirect_run",
+                    "included_jobs",
+                    "unread_ci_system",
+                    "status_check_unconfirmed",
+                    "not_run_in_ci",
+                    "no_ci",
+                    "ci_includes_unresolved"
+                  ],
+                  "description": "The reason for enforced_meets_minimum: ci_run (true); no_gate, threshold_below_minimum, not_run_in_ci and no_ci (false); threshold_not_read, unknown_trigger, check_may_pass (the run's failure may not fail its job: pytest --cov || echo failed; issue #1008), indirect_run (a check target or script such as make test may run it), included_jobs, unread_ci_system and status_check_unconfirmed (a Codecov status target, which no CI line runs and which gates a merge only when branch protection requires it; issue #882) and ci_includes_unresolved (no gate in the checkout, and a GitLab include the coverage scan does not read could hold one; issue #1350) (null)."
+                },
+                "not_detected": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                }
+              }
+            },
+            "delivery": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "How work flows through review to merge (lib/hosting/delivery.py), from one shared sample of up to 30 changes merged inside the run window, newest merge first (the sample review_reality reads). A platform block: present only under --platform (absent otherwise); a refused read is available false with a reason (no_access on HTTP 403), never zeros. Durations are hours; shares are of merged_count.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "merged_count": {
+                  "type": "integer",
+                  "description": "Merged changes in the sample (at most 30)."
+                },
+                "time_to_merge_hours_p50": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Median time from opened to merged, in hours (rounded to 0.01, nearest-rank percentile); null when no sampled change has both timestamps."
+                },
+                "time_to_merge_hours_p90": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "90th percentile time from opened to merged, in hours (rounded to 0.01, nearest-rank percentile); null when no sampled change has both timestamps."
+                },
+                "first_human_comment_hours_p50": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Median time from opened to the first comment or review by a person other than the author (bots and agent identities excluded), in hours (rounded to 0.01, nearest-rank percentile); null when no sampled change has both timestamps."
+                },
+                "first_human_comment_hours_p90": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "90th percentile time from opened to the first human comment or review, in hours (rounded to 0.01, nearest-rank percentile); null when no sampled change has both timestamps."
+                },
+                "human_commented_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes with any human comment or review; null when nothing was counted."
+                },
+                "ai_review_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes with a review or comment by an AI reviewer other than the author; null when nothing was counted."
+                },
+                "approved_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes approved by someone other than the author (copied from review_reality); null when nothing was counted."
+                },
+                "self_merged_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes merged by their author (copied from review_reality); null also when a change has no author or merger login; null when nothing was counted."
+                },
+                "agent_authored_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes an agent identity authored; null when nothing was counted."
+                },
+                "sample_page_size": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Changes per heavy read of the sample (lib/hosting/merged_sample.py PAGE_SIZE, or half of it after one retry on HTTP 502 or 504); null when no heavy read was made."
+                },
+                "unconfirmed_ai_accounts": {
+                  "type": "integer",
+                  "description": "Distinct sampled accounts that are name-only AI matches awaiting confirmation in [identities] (#883): change authors, and on GitLab note authors. A non-zero count is why the share it would decide reads null."
+                }
+              }
+            },
+            "deploy_controls": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_remote (the repository has no GitHub or GitLab remote, so there are no deployment environments to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Whether production deployment environments require a reviewer (lib/hosting/deploy_controls.py, #1666), read through gh or glab. Production environments are those [change_controls] environments names, else any named production or prod. A platform block: a refused environment list is available false with a reason, never zeros; a count the tier or token cannot read is null with its reason code.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab"
+                  ],
+                  "description": "The platform read."
+                },
+                "configured": {
+                  "type": "boolean",
+                  "description": "True when [change_controls] environments named the production environments, false when the default names applied."
+                },
+                "production_environments": {
+                  "type": "integer",
+                  "description": "Production environments found; 0 means none, which a reader takes as not applicable, never unmet."
+                },
+                "unreviewed_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Production environments a deployment reaches with no required reviewer; null when the protection settings could not be read."
+                },
+                "unreviewed_count_reason": {
+                  "type": "string",
+                  "description": "Why unreviewed_count is null (a reason code)."
+                },
+                "self_review_allowed_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Reviewed production environments where the person who started the deployment may approve it (GitHub prevent_self_review false; GitLab allow_pipeline_trigger_approve_deployment true); null when not read."
+                },
+                "self_review_allowed_count_reason": {
+                  "type": "string",
+                  "description": "Why self_review_allowed_count is null (a reason code)."
+                }
+              }
+            },
+            "guardrails": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Guardrails stated (lib/instructions/guardrails.py): the gates the repository configures at HEAD (a ruff or flake8 complexity limit, the coverage floor from coverage_gate, pre-commit hooks that can fail, mypy strict) and whether a graded instruction file states each one's rule and threshold on one line.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "complexity_limit",
+                          "coverage_floor",
+                          "pre_commit",
+                          "type_strictness"
+                        ]
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "rule": {
+                        "type": "string"
+                      },
+                      "threshold": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "The limit or floor; null for a gate with none (pre-commit, mypy strict)."
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "stated": {
+                        "type": "boolean"
+                      },
+                      "stated_in": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The first instruction file that states the gate."
+                      },
+                      "snippet": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "A ready one-line sentence for an unstated gate; null when stated. Dropped from counts-only output."
+                      }
+                    }
+                  },
+                  "description": "Each gate found, one per configuring file."
+                },
+                "enforced": {
+                  "type": "integer",
+                  "description": "Gates found."
+                },
+                "stated": {
+                  "type": "integer",
+                  "description": "Gates a graded instruction file states."
+                },
+                "unstated": {
+                  "type": "integer",
+                  "description": "Gates no graded instruction file states."
+                },
+                "stated_pct": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "The guardrails-stated row's signal: stated as a percentage of enforced; null when no gate is found."
+                },
+                "stated_pct_reason": {
+                  "type": "string",
+                  "description": "no_configured_gates beside a null stated_pct: the row does not apply, so the tally reads it not applicable (#1407)."
+                },
+                "instruction_files_read": {
+                  "type": "integer",
+                  "description": "Graded instruction files read."
+                },
+                "not_read": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "A list of strings; counts-only output keeps only its length."
+                },
+                "masked_hooks": {
+                  "type": [
+                    "array",
+                    "integer"
+                  ],
+                  "description": "Ids of the pre-commit hooks that discard their own failure, so hold no gate (#1751); counts-only output keeps only the number."
+                }
+              }
+            },
+            "review_reality": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: network (a headless run without --platform makes no GitHub or GitLab read); no_remote (the repository has no GitHub or GitLab remote, so there are no merged changes to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Whether merged changes were reviewed (lib/hosting/review_reality.py), from the shared sample of up to 30 changes merged inside the run window. A platform block: a refused read is available false with a reason (no_access on HTTP 403), never zeros. Shares are of merged_count; no title, number, login or name is written.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "merged_count": {
+                  "type": "integer",
+                  "description": "Merged changes in the sample (at most 30)."
+                },
+                "oldest_merged_days_ago": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Age in days of the oldest sampled merge; null when no merge time was read."
+                },
+                "reviewed_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes with a review by an account other than the author (on GitLab also an approval, a human comment or AI review); null also when a GitLab merge request's notes decide nothing; null when nothing was counted."
+                },
+                "approved_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes approved by an account other than the author; null when nothing was counted."
+                },
+                "bot_review_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes with review-bot output (a GitHub comment by a bot other than github-actions, a GitLab AI-review note); null when nothing was counted."
+                },
+                "self_merged_share": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Share (0 to 1) of changes merged by their author; null also when a change has no author or merger login (#1684); null when nothing was counted."
+                },
+                "review_required": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Whether the default branch requires an approving review; null when the rules could not be read."
+                },
+                "hollow_required_review": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "review_required and reviewed_share under 0.2; null when either is unknown or fewer than 5 changes were sampled."
+                },
+                "required_approval_bypassed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "review_required and approved_share under 0.2; null as for hollow_required_review."
+                },
+                "merge_queue": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "GitHub only (#856): merges to the default branch go through a queue. True from the rules' merge_queue rule; where the rules or the protection could not be read, from a committed merge queue (review_rules); null otherwise, never false (a classic-protection queue is not read)."
+                },
+                "merge_queue_source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "ruleset (the platform's rules) or committed (the review_rules block); null when merge_queue is null."
+                },
+                "sequence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "One token per sampled change, oldest merge first: approved, reviewed, unreviewed or unknown, read with the predicates behind approved_share and reviewed_share (#943)."
+                },
+                "bot_sequence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "One token per sampled change, in the order of sequence: bot, none or unknown (review-bot output, #943)."
+                },
+                "independent_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes approved by a person other than the author (bots, [identities] bots and agents excluded; lib/hosting/approval_integrity.py, #1664); null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                },
+                "no_independent_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes without an approval by a person other than the author; null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                },
+                "bot_only_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes approved by another account, every one of them a bot; null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                },
+                "stale_approval_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes whose approvals by people all name a commit other than the head (always null on GitLab, which gives no reviewed commit); null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                },
+                "approved_after_merge_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes whose earliest approval by a person came after the merge (null on GitLab where no approval time is given); null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                },
+                "self_merged_unapproved_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes merged by their author without an approval by a person (unknown, so null, when an unapproved change has no author or merger login, #1684); null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                },
+                "bot_authored_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Sampled changes authored by a bot; null when an account whose bot status is unknown, a missing commit or an unreadable time decides it."
+                }
+              }
+            },
+            "tracker_evidence": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: not_a_repo (the path is not a git checkout, or git failed, so neither the history nor the tracked files were read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Which outside issue trackers the repository shows evidence of and how many merged changes carry their project keys (lib/tracker_evidence.py, #1710). Counts, tracker kinds and key families only: no subject, title, branch name or author is kept.",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the block is unavailable."
+                },
+                "trackers": {
+                  "type": "array",
+                  "description": "Each outside tracker kind with the evidence kinds it matched.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "description": "The tracker: jira or linear."
+                      },
+                      "evidence": {
+                        "type": [
+                          "array",
+                          "integer"
+                        ],
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Evidence kinds, sorted: ci, config, mcp, sdk. A list of strings; counts-only output keeps it."
+                      }
+                    }
+                  }
+                },
+                "history": {
+                  "type": "object",
+                  "description": "First-parent commit subjects of the history window, and the branch a merge subject names; read offline.",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "git_history"
+                      ],
+                      "description": "The evidence class of the counts."
+                    },
+                    "changes_read": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Changes read: first-parent commits for history (one per merged change on a squash or merge-commit branch), sampled merged changes for platform; null when none could be read."
+                    },
+                    "changes_with_key": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Changes carrying a key of a counted family, one seen on at least two changes; a change whose only key is a one-off is not counted. Null when none could be read."
+                    },
+                    "capped": {
+                      "type": "boolean",
+                      "description": "The read stopped at its cap, so older changes were not read."
+                    },
+                    "families": {
+                      "type": "array",
+                      "description": "Each counted project-key family, most changes first; counts-only output drops the family name and keeps its counts.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "family": {
+                            "type": "string",
+                            "description": "The key prefix (ABC of ABC-123); dropped in counts-only output."
+                          },
+                          "changes": {
+                            "type": "integer",
+                            "description": "Changes carrying a key of the family."
+                          },
+                          "tracker": {
+                            "type": "string",
+                            "description": "The one tracker kind found, else unattributed."
+                          }
+                        }
+                      }
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "Why the counts are null, a reason code. History: not_a_repo, no_commits, shallow_clone, shallow_unknown, no_git or git_timeout. Platform: the sample's code, such as network, offline, no_remote or unsupported_host."
+                    }
+                  }
+                },
+                "platform": {
+                  "type": "object",
+                  "description": "The merged-change sample's titles and head branches, read through gh or glab on the platform pass.",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "platform"
+                      ],
+                      "description": "The evidence class of the counts."
+                    },
+                    "changes_read": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Changes read: first-parent commits for history (one per merged change on a squash or merge-commit branch), sampled merged changes for platform; null when none could be read."
+                    },
+                    "changes_with_key": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Changes carrying a key of a counted family, one seen on at least two changes; a change whose only key is a one-off is not counted. Null when none could be read."
+                    },
+                    "capped": {
+                      "type": "boolean",
+                      "description": "The read stopped at its cap, so older changes were not read."
+                    },
+                    "families": {
+                      "type": "array",
+                      "description": "Each counted project-key family, most changes first; counts-only output drops the family name and keeps its counts.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "family": {
+                            "type": "string",
+                            "description": "The key prefix (ABC of ABC-123); dropped in counts-only output."
+                          },
+                          "changes": {
+                            "type": "integer",
+                            "description": "Changes carrying a key of the family."
+                          },
+                          "tracker": {
+                            "type": "string",
+                            "description": "The one tracker kind found, else unattributed."
+                          }
+                        }
+                      }
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "Why the counts are null, a reason code. History: not_a_repo, no_commits, shallow_clone, shallow_unknown, no_git or git_timeout. Platform: the sample's code, such as network, offline, no_remote or unsupported_host."
+                    }
+                  }
+                }
+              }
+            },
+            "layer_grades": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the block is unavailable. A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              },
+              "description": "Deterministic layer grades (lib/scoring/layer_grades.py): the best instruction-file grade and where the agent instruction files are. Tokens and a boolean, kept whole by counts-only output; no path is carried.",
+              "properties": {
+                "instruction_presence": {
+                  "enum": [
+                    "root",
+                    "nested_only",
+                    "stub",
+                    "none",
+                    null
+                  ],
+                  "description": "root: a file at a root location (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .github/copilot-instructions.md and the others instruction_files grades) or one the tool loads at session start, always loaded. nested_only: no root file, but a nested or path-scoped file (pkg/AGENTS.md, a .claude/rules file with paths), loaded on demand where the agent works. stub: every root file holds only headings and blank lines, and no nested file exists (#922). none: no instruction file at any known location. Null when there is no root file with a body (none, or only stubs) and the nested_instructions scan did not run."
+                },
+                "instruction_file_present": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "True for root and nested_only, false for stub and none, null with instruction_presence. Layer 0 level 1 of the default maturity model reads it."
+                },
+                "instructions_grade": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Best letter grade (A to F) of the files instruction_presence counts: the root files, else the always-loaded or nested ones, or a stub's. Null only for none."
+                }
+              }
+            },
+            "agent_ops": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: agent_workflows_unread (a workflow calls an unread reusable workflow in another repository whose path names an agent. Agent work: a scheduled or event-triggered caller, and no local agent workflow. Job scope: a caller on any trigger without a read-only scope, and no local agent job that settles it); no_agent_jobs (with agent_job_count at 0, no committed workflow job runs an agent, so there is no agent job scope to read); agent_job_scope_unread (an agent job's permissions could not be read. They may be an expression or an unknown value, or the agent sign sits outside every job. No other agent job settles the reading). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "ai_governance": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_pr_workflows (no GitHub Actions workflow runs on pull requests, so this reader sees no check that could read an AI disclosure. A bot or an app could still do it); ruby_unread (no step reads as enforcing AI disclosure, but a step on a pull request workflow runs Ruby that names an AI marker. This reader does not read Ruby, so that step may enforce it). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "api_compat": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: tests_not_read (a test pins the public exports, but whether CI runs tests is not settled (ci_checks.enforced_test_runs is null or the block is absent)); ci_not_read (a compatibility tool is named in a build file, or found in a form whose exit status the step may hide. A CI file this reader cannot follow may run it. Examples are a CI system it does not parse, a GitLab include, or a step the follower could not settle). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "backlog_ready": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: form_unreadable (no issue form read has a required field, and a GitHub issue form could not be read. Causes are a tab indent, an unclosed flow collection, no top-level body list, or a file over the size limit); gitlab_template_unreadable (no form or template read meets the bar. A GitLab issue template could not be read: it is too large or could not be opened); gitlab_ci_unreadable (no workflow adds an untriaged label, and .gitlab-ci.yml has a tab in its indentation or an unclosed flow collection, which GitLab rejects); gitlab_ci_unsettled (no workflow or GitLab job read adds an untriaged label on a schedule. But something this reader cannot follow may: an include not read offline, or an anchor merge, !reference, variable label or unread rule); workflow_unreadable (no workflow read adds an untriaged label when an issue opens, and a workflow's on: key could not be read); stale_input_unresolved (no stale job is sure to close a ready issue. But one sets its close days or exempt labels to an expression, which this reader does not follow); no_network (the issue tracker was not read: a headless run without --platform, or the host could not be reached); no_platform_auth (the issue tracker could not be read: gh or glab is missing or signed out, or the token was refused the issues); unsupported_host (the repository has no remote, or its host is not GitHub or a GitLab that glab reaches, so its issues were not read); platform_error (a read of the issue tracker failed for a reason other than access, such as a rate limit or a server error); empty_window (the metric has nothing to measure yet: no issue in the window, none answered, or no open issue older than 7 days); response_unread (a first response may exist that was not read: a long timeline, the note cap or an unclassified account); window_truncated (the window's issue list passed the read cap, so issues may be missing. The ratio is not taken, nor the median when no issue read was answered); open_truncated (the open-issue list passed the read cap, so the untriaged share would cover only part of it and is not taken); response_pending (the median wait is not settled yet: issues still unanswered could put it either side of first_response_max_days, depending on when they are answered); no_response (no issue opened in the window got a first response from a person, and each has waited longer than first_response_max_days). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "ci_hazards": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_pr_checks (no GitHub Actions workflow runs a test or lint command on pull requests. So this reader sees no check a label could skip); no_ci_files (the tree tracks no GitHub Actions workflow, .gitlab-ci.yml, Jenkinsfile or root pom.xml, so there is no build setting to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "ci_model_jobs": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_model_jobs (with model_jobs at 0, no model-calling CI job was detected, so there is nothing to gate. A model call inside a script file a job runs is not read); trigger_unresolved (the ungated count is null and ungated_reason holds this code. No model-backed job is ungated, but one could not be settled. Examples are an unreadable on: key, a label if: joined with ||, or a job that only names a provider secret. A GitLab merge that is not settled reads the same way); eval_ci_unread (an agent eval suite holds a committed baseline, but no CI file that was read runs it. A CI file or GitLab include was not read, and it may run the suite); ci_jobs_unread (the ungated count is null and ungated_reason holds this code. Every model-backed job found is gated. But a job calls a reusable workflow from another repository on a route that is not gated, or a GitLab include was not read. An ungated job may sit there). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "contributor_files": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: knowledge_base (the repository is a knowledge base (archetype knowledge-base), which takes no code patches); org_policy_not_read (the repository holds no security policy. The owner's shared .github repository, whose policy GitHub shows on this one, was not read. The cause is offline use, no --platform, a remote not on github.com, or gh not signed in). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "doc_staleness": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: ci_not_read (no CI check that keeps docs or generated files true was found. The tree tracks a CI file of a system this reader does not parse, such as Jenkins, Prow or Buildkite. Or .gitlab-ci.yml has an include: this reader does not follow. Either may run one); scan_failed (the reader of CI checks that keep docs true raised an error. The doc staleness block is kept, and this one condition reads not measured). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "github_secret_scanning": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: settings_not_readable (only a repository admin, organization owner or security manager can read GitHub's secret scanning and push protection settings). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "instruction_contradictions": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: input_unread (the nested instruction or skill disclosure scan it reads did not run. The block still reads available and gives no reason: only `files_considered` is lower, as those files are not read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "org_security_policy": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_remote (the repository has no github.com remote, so there is no owner .github repository to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "repo_guards": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: ci_not_read (no guard was found, and something here may run one that this reader cannot see. That is a CI file of a system it does not parse, or a .gitlab-ci.yml include: it does not follow. It can also be a step it could not settle, such as a remote reusable workflow); trigger_unknown (a guard was found only in a workflow or GitLab job whose trigger this reader could not settle. So it cannot say the guard runs on ordinary changes); no_guard_script (every guard found is a third-party tool or an architecture test with no committed script of its own. So there is no guard script whose tests to look for); scan_failed (the reader of ratchets and repo-owned guards raised an error, so both conditions read not measured). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "review_evidence": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: network (no AI review step is committed in CI, and a headless run without --platform makes no GitHub or GitLab read); no_remote (no AI review step is committed in CI and the repository has no GitHub or GitLab remote, so there are no merged changes to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "secrets_guard": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: secret_scanning_not_read (no secrets scan runs in CI, and the repository is on GitHub, whose own secret scanning and push protection were not read); gitlab_rules_unevaluated (a GitLab job holds a secrets scan but runs under rules, only/except or a when that is not evaluated. Or its merged definitions could not be settled. So it is not known whether the scan runs on each change); ci_includes_unresolved (no secrets scan was found in the CI read. A GitLab include that could hold one, a local, project or remote file, was not read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "skill_personal_data": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: skill_files_unread (a skill or agent file could not be read, and none of those read holds a detected kind). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "structure": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_grimp (grimp, the Python import-graph builder, is not installed); no_networkx (networkx, which the structure metrics need, is not installed); grimp_failed (grimp could not build the Python import graph); no_python_packages (a Python repository with no importable package); no_builder:<language> (no import graph builder covers the dominant source language, for example no_builder:java; no other language's graph stands in, and the sentence names a tool that would build one where one is known, jdeps for the JVM languages); no_import_graph_<language> (a builder covers the dominant source language but found nothing to graph in it, for example no_import_graph_go); invalid_import_graph (a builder returned a graph that breaks the module-graph contract); no_source_files (the scope holds no source file in a language the assess skill recognises). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "structure_drift": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "available": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "available"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "'code: sentence'. The codes name the missing piece: no_ownership_map (the repository commits no ownership or boundary map (CODEOWNERS, an ARCHITECTURE module list) for the drift check to read). A counts-only document keeps only the leading code, or unavailable when the reason has no code."
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            },
+            "pack": {
+              "type": "object",
+              "description": "Present only with --pack (lib/pack_checks.py): {<pack>: {<check>: value}}, read at pack.<pack>.<check>. A value is a boolean (exists, key_exists), a file count (glob_count, contains) or {available: false} when the check could not be answered; never a path or file text.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "const": false
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "available"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "active": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "head_sha": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dirty": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "dirty_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "no_commit",
+            "status_error",
+            "index_read_error",
+            "sparse_checkout",
+            "skip_worktree",
+            "assume_unchanged",
+            "submodule_dirty"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "active",
+    "dirty",
+    "dirty_reason",
+    "fleet_row_version",
+    "group",
+    "head_sha",
+    "reason",
+    "repo",
+    "scans",
+    "signals_schema_version",
+    "status"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "null"
+          },
+          "scans": {
+            "type": "object"
+          },
+          "signals_schema_version": {
+            "type": "integer"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "scans": {
+            "type": "null"
+          },
+          "signals_schema_version": {
+            "type": "null"
+          },
+          "active": {
+            "type": "null"
+          },
+          "head_sha": {
+            "type": "null"
+          },
+          "dirty": {
+            "type": "null"
+          },
+          "dirty_reason": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "dirty_reason": {
+            "enum": [
+              "no_commit",
+              "status_error",
+              "index_read_error",
+              "sparse_checkout",
+              "skip_worktree",
+              "assume_unchanged"
+            ]
+          }
+        },
+        "required": [
+          "dirty_reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "dirty": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "dirty_reason": {
+            "const": "submodule_dirty"
+          }
+        },
+        "required": [
+          "dirty_reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "dirty": {
+            "const": false
+          }
+        }
+      }
+    }
+  ]
+}

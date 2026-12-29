@@ -19,7 +19,7 @@ from keyhole_helpers import (
     _MODULAR_STRUCTURE,
     _stale_doc_staleness,
 )
-from lib import keyhole_signals as ks
+import lib.keyhole.keyhole_signals as ks
 
 
 # --- containment_by_dir ------------------------------------------------------
@@ -90,6 +90,28 @@ def test_behaviour_block_hidden_coupling_when_modular_but_bleeds() -> None:
     # B1 change-coupling pairs are wired in (a list; exact contents depend on
     # min_support, exercised in test_change_coupling.py).
     assert isinstance(block["change_coupling_pairs"], list)
+
+
+def test_single_package_is_not_hidden_coupling_through_a_null_ratio() -> None:
+    """One package, Q below threshold: the null ratio does not read as modular (#760).
+
+    Before #760 the ratio here was a vacuous 1.0, above the 0.7 front-door
+    threshold, so this directory read as hidden_coupling on no evidence.
+    """
+    commit_sets = [
+        {Path("looksmodular/x.py"), Path("core/util.py")},
+        {Path("looksmodular/y.py"), Path("core/util.py")},
+        {Path("looksmodular/x.py"), Path("core/other.py")},
+        {Path("looksmodular/z.py"), Path("core/util.py")},
+        {Path("looksmodular/x.py"), Path("shared/s.py")},
+    ]
+    structure = {"available": True, "modularity_q": 0.2, "front_door_ratio": None,
+                 "cross_package_edges": 0}
+    block = ks.build_behaviour_block(Path("/nonexistent"), commit_sets, structure)
+    assert block["hidden_coupling_findings"] == []
+    vacuous = dict(structure, front_door_ratio=1.0)  # the pre-#760 value
+    before = ks.build_behaviour_block(Path("/nonexistent"), commit_sets, vacuous)
+    assert [h["path"] for h in before["hidden_coupling_findings"]] == ["looksmodular"]
 
 
 def test_behaviour_block_bleeding_module_without_static_graph() -> None:
@@ -227,8 +249,11 @@ def test_coupled_pairs_export_ancestor_keeps_only_its_own_crossings() -> None:
         [(["src/app/a.py", "src/b.py"], 4)]
         + [(["src/app/a.py", f"ext/e{i}.py"], 3) for i in range(1, 5)]
     )
-    block = ks.build_behaviour_block(Path("/nonexistent"), commit_sets, _MODULAR)
-    by_path = _by_path(block)
+    # Every crossing pair of src is also one of src/app, so the block folds src
+    # into src/app (#1756); the export is read before that fold.
+    findings = [{"path": "src/app"}, {"path": "src"}]
+    ks._attach_coupled_pairs(findings, ks.change_coupling_pairs(commit_sets))
+    by_path = {f["path"]: f for f in findings}
     assert _pair_ids(by_path["src/app"]) == [
         "src/app/a.py>src/b.py",
         "ext/e1.py>src/app/a.py",
@@ -252,11 +277,13 @@ def test_coupled_pairs_export_reads_windows_separated_pair_paths(monkeypatch) ->
     """Pair paths come from ``str(Path)``, backslash-separated on Windows,
     while finding paths are posix. Ancestors are derived the way
     `_candidate_dirs` derives flagged directories, so the two still meet.
-    CI runs on POSIX, so the module's ``Path`` is pointed at the Windows
+    CI runs on POSIX, so ``coupling_nesting``'s ``Path`` is pointed at the Windows
     flavour to parse the pair paths as Windows would."""
     from pathlib import PureWindowsPath
 
-    monkeypatch.setattr(ks, "Path", PureWindowsPath)
+    import lib.keyhole.coupling_nesting as nesting
+
+    monkeypatch.setattr(nesting, "Path", PureWindowsPath)
     findings = [{"path": "src/app"}, {"path": "src"}]
     pairs = [
         {"file_a": "ext\\e.py", "file_b": "src\\app\\a.py",

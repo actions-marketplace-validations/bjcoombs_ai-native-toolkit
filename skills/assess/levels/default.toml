@@ -1,0 +1,1110 @@
+# Default /assess maturity model: a deterministic approximation of the 0-8 layers.
+#
+# Loaded by lib/scoring/level_signals.py (load_default_levels) and evaluated by
+# lib/scoring/levels.py. Each row is one layer; level 1 stands for Partial and level 2
+# for Present, so level 0 is Missing. Team rows read one repository's signals
+# (a headless document's "scans", or a full run-context.json) and roll up by
+# the minimum across the repositories passed in.
+#
+# These levels CAN DISAGREE with the /assess layer verdicts on the same
+# repository. The assess-layer-scorer agent starts from the deterministic
+# grades and then applies judgement (integrity overrides, reading the code,
+# the knowledge-base archetype's N/A layers); a maturity model reads signals only.
+# Known gaps:
+#
+# - Layers 2 (code design), 3 (linters) and 4 (architecture tests) have no
+#   deterministic grade: /assess judges them by reading type-checker and
+#   linter configuration, architecture tests and code. Their rows read
+#   proxies the run context already exposes, so they disagree with /assess
+#   most often. Each starts from positive evidence at level 1, so an absent
+#   signal is level 0 or unknown, never credit; a practice /assess looks for
+#   can still be absent at level 2 (see each row below). A headless run
+#   builds the structure, structure_drift, stats_summary and
+#   promissory_markers blocks itself (lib/run/headless_layers.py) when grimp,
+#   networkx, lizard and rg are installed; a missing tool makes its block
+#   unavailable with a named reason, so the row is unknown there. Headless
+#   stats_summary scores the files lizard reads only, so its source p95 can
+#   differ from a full run's.
+# - Layer 2 reads the import graph's design, not type strictness: level 1 is
+#   real module structure (Newman modularity Q >= 0.3, the usual threshold
+#   for community structure), level 2 adds cross-package imports entering
+#   through a package's front door (its public API) rather than burrowing
+#   into its submodules, and needs at least one such import: with no
+#   package boundary crossed the ratio is null (no import to judge), so a
+#   single-package repository stops at level 1. Level 2 requires layer-2-design.1 (#906):
+#   front-door imports across a tangled graph (modularity below 0.3) are not
+#   design, so the condition takes level 1's state. A strictly typed
+#   codebase with tangled modules scores low here and Present in /assess; a loosely typed one with clean
+#   modules the reverse. The dominant source language's graph is measured
+#   (structure.language names it), and a failing dominant builder keeps
+#   its reason; another language's graph stands in only when the dominant
+#   builder found nothing to graph. When no builder covers the dominant
+#   language nothing stands in (#825): structure reads not measured with
+#   no_builder:<language> (no_builder:java, naming jdeps), so vendored web
+#   assets in a Java repository earn no credit here. Python, Go and TypeScript/JavaScript have builders.
+#   TypeScript/JavaScript is one builder: a package is a named workspace
+#   package or a directory with an index file. A Go graph's node is a
+#   package (a directory) and each package is its own boundary: an import
+#   reaches only exported identifiers, so Go's front_door_ratio is 1.0 by
+#   construction once one import crosses a package (null with none) and its
+#   level 2 reads modularity plus one cross-package import. A repository with no graph reports structure unavailable with a
+#   reason naming its dominant source language
+#   (no_builder:<language> with no builder, no_import_graph_<language> when
+#   its builder found nothing, no_python_packages for Python with no
+#   importable package, no_source_files with no source), so the row is
+#   unknown there, not 0. A graph with no import edges (modules that never
+#   import each other) has no community structure to measure: modularity_q
+#   is null with modularity_reason no_import_edges, so the row is unknown
+#   there too, not level 0.
+# - Layer 3 reads a linter running in CI, and caps it with the suppression
+#   footprint (issue #782). Level 1 is ci_checks.lint_runs: a line of a
+#   GitHub Actions workflow or .gitlab-ci.yml runs a linter or type checker
+#   (ruff check, eslint, mypy, golangci-lint, go vet, cargo clippy, a lint
+#   target such as make lint or npm run lint), or a GitHub step that uses a
+#   known lint action (golangci-lint-action, ruff-action, super-linter,
+#   reviewdog/action-*, lint-action, markdownlint-cli2-action; an unknown
+#   third-party action is not read), under the same masking and
+#   trigger rules as Layer 5 (lib/ci/ci_masking.py, lib/ci/ci_triggers.py): a
+#   masked lint step (ruff check . || true) or one off the ordinary triggers
+#   does not count. A linter asked only for --version, --help or -V does not
+#   run. A check target or script that may run a linter inside it (make
+#   check, npm test, tox, ./scripts/test.sh, pre-commit run or the
+#   pre-commit/action step) is unknown when
+#   no lint line shows, since recipes are not read; a direct test run
+#   (pytest, go test, cargo test) is not a linter. With no lint line, a
+#   tracked CI file of a system the scan does not parse (lib/unread_ci.py)
+#   is unknown too (lint_basis unread_ci_system), never 0. Otherwise no CI
+#   file, or CI with no lint line, is level 0, whatever the suppression
+#   comments say: a suppression only caps the row, never grants it, and the level 2
+#   condition requires layer-3-linters.1, so the tally never credits
+#   suppressions with no linter running. Level 2 holds the stale
+#   bare suppressions to 10 or fewer, the erosion cap /assess applies. The
+#   promissory_markers scan lists a family only when it found a marker, so a
+#   repository with no suppressions is unknown at level 2, not 0. A
+#   suppression is stale once it survives enough edits to its file, so
+#   level 2 also needs aging_reliable: on degenerate history (a shallow
+#   clone, a squashed import) a stale count of 0 says nothing. A stored scan
+#   from before lint_runs reads unknown at level 1.
+# - Layer 4 reads a declared boundary and the outcome of the commonest
+#   architecture test: level 1 is a committed ownership or boundary map
+#   (CODEOWNERS, ARCHITECTURE.md, DESIGN.md, or a README.md that declares
+#   module boundaries) with at least one pattern matching a tracked file
+#   that names a module path (boundary_patterns). A CODEOWNERS line or an
+#   architecture-doc reference counts only when it names a path and resolves
+#   to source code in a module directory (#874):
+#   a catch-all or extension glob (`*`, `/**`, `*.py`), a dot-directory
+#   (`/.github/`), a root file (`README.md`, `LICENSE`) or a docs-only
+#   path leaves the code with one owner, so it does not count. Architecture
+#   docs count only when they name two or more distinct module paths (#922):
+#   one path is a pointer, not a map. A CODEOWNERS line counts on its own. Level 2 adds a
+#   file-size outcome (95% of production source files at 500 lines or
+#   fewer) and requires layer-4-architecture.1 (#906). The percentile reads
+#   stats_summary.loc_by_class.source (#820): test, fixture, example,
+#   vendored and generated paths (lib/path_classes.py) are set aside, so
+#   small fixtures cannot hide a large source file and large tests cannot
+#   fail clean source. Two more exclusions (lib/class_sizes.py, #1419): a
+#   file with a generated header (Pigeon's "Autogenerated from Pigeon", the
+#   "DO NOT EDIT" line of a JNI header) is classed generated whatever its name,
+#   and an Elixir file loses the lines of its @moduledoc, @doc, @typedoc and
+#   @shortdoc heredocs. With no source file scored (a docs-only or
+#   tests-only repository) the p95 is a statistic over nothing: the
+#   condition reads not measured (no_source_files,
+#   signal_grades.EMPTY_DENOMINATORS), never met, and the row level reads
+#   unknown there too. Neither level proves an
+#   architecture test runs in CI, which is what /assess looks for. With no
+#   map the structure_drift block reads no_ownership_map in both /assess and a headless run, so the row is
+#   unknown rather than 0.
+# - Layer 0 level 1 reads layer_grades.instruction_file_present: a committed
+#   instruction file at any location in
+#   instruction_files.INSTRUCTION_FILE_PATHS (root CLAUDE.md, AGENTS.md,
+#   GEMINI.md, .cursorrules; .github/copilot-instructions.md,
+#   .github/claude-instructions.md, .github/claude-review-instructions.md;
+#   docs/CLAUDE.md, docs/AGENTS.md), or, without one, a nested or path-scoped
+#   file nested_instructions discovers (layer_grades.instruction_presence root
+#   or nested_only, #821: harnesses load a nested AGENTS.md where the agent
+#   works). "No instruction file" (none) is level 0, as /assess scores a null
+#   instructions_grade Missing, and so is a stub (#922: every root file holds
+#   only headings and blank lines, and no nested file exists); the flag is null, and the level unknown, only
+#   when there is no root file and nested_instructions did not run, and a
+#   missing layer_grades block is unknown. A nested-only repository's advice
+#   is the gap_actions layer_grades entry: add a root file that names the
+#   check command.
+#   layer_grades.instructions_grade (the letter grade, null with no
+#   file) is available to a maturity model too; this one does not grade on the
+#   letter, since /assess weighs it with the instruction text. Level 2 reads
+#   the size of the always-loaded Claude Code instruction text (root
+#   CLAUDE.md or, without one, AGENTS.md, its imports, unscoped
+#   .claude/rules). With no file loaded (a repository whose only instruction
+#   file is for another tool, .cursorrules or Copilot) the budget criterion
+#   reads not measured (no_loaded_instructions, budget.claude_code.files
+#   empty), never met. instruction_claims.failed eq 0 reads not measured
+#   (unchecked_instruction_claims) when no claim was checked (instruction_claims.total
+#   0) but one was found that the repository cannot settle, or a file could not
+#   be read (instruction_claims.unchecked above 0, #827). A file that makes no
+#   checkable claim has none failed, so the criterion reads 0 and holds (#1695,
+#   signal_grades.UNCHECKED_SETS). Level 2
+#   also needs a named check command that resolves
+#   (agent_environment.check.named_total): a Makefile target with no
+#   prerequisite whose recipe runs only true, :, exit 0 or echo lines (with
+#   nothing chained after the echo) exists but runs nothing, so it does not
+#   count (#922).
+# - Layer 1 reads the observability rung from committed files (a logger or
+#   telemetry library import, a launcher such as opentelemetry-instrument or a
+#   telemetry -javaagent, a collector config, a runbook or OBSERVABILITY.md, a
+#   logs or metrics MCP server or skill). A telemetry dependency alone is
+#   declared, not counted (#922). A headless run builds it too (lib/run/headless_static.py, #699), so
+#   an uninstrumented repository reads level 0 there, not unknown.
+# - Documentation freshness reads doc_staleness.summary.stale_pct: the share
+#   of docs with a code subject of their own whose subject outran them (a
+#   staleness ratio above STALENESS_RATIO_THRESHOLD = 2.0, or a newer declared
+#   source; lib/docs/doc_complexity_join.py). Level 1 holds that share to 50% or
+#   less (most mapped docs keep pace), level 2 to 20% or less (one in five).
+#   Repo-baseline docs (no subject of their own) are not counted. A truncated
+#   (shallow) or degenerate history, a target that is not a git work tree, or
+#   no mapped doc leaves the share null, so the row is unknown, never a false
+#   fresh or a false 0.
+# - Layer 7 level 1 reads review_evidence.present (lib/ci/review_automation.py):
+#   an AI review step committed in CI (review_automation: a pinned review
+#   action or GitLab review component, a [review] ai_review_components entry,
+#   or an AI review app's config file, git-tracked only) or a reviewed merged
+#   change (review_reality.reviewed_share > 0). It is unknown when no AI review
+#   step is committed and review_reality is unread, and so is a review app's
+#   config file alone (#922: the app may not be installed). Level 2 reads
+#   review_reality, which needs GitHub or GitLab through gh or glab: a headless
+#   run without --platform makes no network calls, so a repository with an AI
+#   review step reads "at least 1" there, and one without reads unknown.
+# - Layer 5 level 1 reads ci_checks.enforced_test_runs (issues #775, #1775): a
+#   line of a GitHub Actions workflow or .gitlab-ci.yml runs a test command
+#   whose exit code can fail the job. A masked check runs but does not count:
+#   pytest || true (or || exit 0, || :), a step or job with
+#   continue-on-error: true, a GitLab job with allow_failure: true, or a
+#   set +e script body that never re-raises the status (lib/ci/ci_masking.py).
+#   || echo, a pipe without pipefail and allow_failure inherited through
+#   default:/extends: are known limits and still count. The check must also
+#   run on ordinary changes (lib/ci/ci_triggers.py): a workflow only on
+#   workflow_dispatch or schedule, or a GitLab job kept off ordinary
+#   pipelines by when: manual, only: or rules:, does not count, and triggers
+#   the reader cannot settle (no on: key, a custom rules: if:) read unknown.
+#   A stored scan from before this signal has no enforced_test_runs and
+#   reads unknown. The
+#   command test is lib/ci/ci_test_command.py over the vocabulary of
+#   check_command (pytest, npm test, go test, make test, ./scripts/test.sh).
+#   A linter or type checker alone does not count (#1775). A command the scan
+#   cannot read as tests or not (npm run check, pre-commit run, a test runner
+#   it does not recognise) reads unknown, never unmet. A make or just step is
+#   read through the committed Makefile or justfile recipe it runs
+#   (lib/ci/ci_target_tests.py, #1819). One it cannot follow reads unknown,
+#   apart from a test-named target (make test), which keeps its name's
+#   reading. Branch and
+#   path filters are not read: a check in a push-only workflow counts the same
+#   as one on pull requests. Other CI systems are not parsed (issue #787):
+#   with no readable check line, a tracked CI file of a system the scan does
+#   not parse (Jenkinsfile, .circleci/config.yml, azure-pipelines.yml, the
+#   full list in lib/unread_ci.py) makes the row unknown (unread_ci_system),
+#   never 0, since the check may run there. A CI file with no check line that
+#   pulls its jobs from elsewhere (a GitLab include: or component, a GitHub
+#   job-level uses: of another repository's reusable workflow) is unknown,
+#   never 0: the check may live in the included file. Level 2 is pinned
+#   dependencies: agent_environment.pinning.unlocked_total is 0, so every
+#   dependency manifest has its lockfile committed (a requirements*.txt pinned
+#   with == is its own lock). A repository with no manifest has nothing to
+#   lock: the condition reads not measured (no_manifests, the count
+#   agent_environment.pinning.manifests_total is 0,
+#   signal_grades.EMPTY_DENOMINATORS, #927), never met. Committed setup
+#   does not stand in for a lockfile. Naming a check command that resolves
+#   is read once, by Layer 0 level 2, so a missing named check costs Layer 0
+#   only (#786). A repository with locked dependencies but
+#   no CI check line is 0.
+#   The scan reads CI files line by line, with no YAML parser: a command
+#   inside a non-script value (an env: block scalar holding pytest) counts as
+#   a run, a known limit.
+# - Layer 6 level 1 reads coverage_gate.enforced_meets_minimum
+#   (lib/testing/coverage_gate.py, lib/testing/coverage_ci.py, #921): a committed coverage gate
+#   whose threshold is at least 50 percent, and an enforced CI line that runs
+#   it: the line passes the threshold itself (--cov-fail-under=80) or runs the
+#   tool that reads it (pytest --cov, coverage report, jest --coverage, mvn
+#   verify), unmasked and on ordinary triggers, as Layer 5 level 1 reads CI.
+#   A configured threshold that no CI line runs is level 0; CI the scan cannot
+#   read (a check target such as make test, an unsettled trigger, an unread CI
+#   system or included jobs) is unknown, and so is no gate found beside a GitLab local, project,
+#   remote or component include, which the coverage scan does not read (enforced_basis
+#   ci_includes_unresolved, #1350). Units are normalised (a JaCoCo ratio 0.80 is 80). Only
+#   gates that gate something count, so fail_under = 0 is level 0, and the
+#   highest threshold wins (fail_under = 1 beside --cov-fail-under=85 is met).
+#   A gate whose percentage is not read (a templated --cov-fail-under, an
+#   nyc/c8 default, a Jest uncovered-line count, a JaCoCo MISSEDCOUNT maximum)
+#   with none at 50 or more is unknown, never 0. Measured coverage is not read: a coverage report is a
+#   working-tree artifact, not part of the commit. Go's go-test-coverage
+#   .testcoverage.yml, cargo tarpaulin --fail-under and cargo llvm-cov
+#   --fail-under-lines are read (#788). A repository holding a go.mod or a
+#   Cargo.toml with no gate of that language found, and none of 50 or more for
+#   another (#937), is unknown, never 0: its gate may be a script
+#   comparing go tool cover to a number, which the scan does not read
+#   (coverage_gate.unmeasured_reason go_rust_gate_form_not_read). Level 2 reads
+#   test_pressure.mutation_run, which a headless run does not build.
+# - Guardrails stated reads guardrails.stated_pct (lib/instructions/guardrails.py, #767):
+#   the share of the gates the repository configures (a ruff or flake8
+#   complexity limit, a coverage floor, pre-commit hooks, mypy strict) that a
+#   graded instruction file states, the rule and its threshold on one line.
+#   Level 1 is half of them stated, level 2 all of them. A repository with no
+#   gate found has nothing to state, so the share is null and the row is
+#   not applicable (no_configured_gates, #1407), never 0. Graded measured: it cross-checks the config against the
+#   instruction text at the commit, as instruction_claims.failed does.
+# - Cross-agent consistency reads agent_consistency (lib/instructions/agent_consistency.py,
+#   #768): the root instruction files of every agent system present (Claude
+#   Code, AGENTS.md, Copilot, Cursor, Windsurf, Cline, Aider, Junie, Amazon Q,
+#   Kiro, Continue, Zed; lib/instructions/agent_systems.py). Level 1 is no conflict: no
+#   test or lint command one system names and another does not, and no two
+#   systems whose coverage, complexity or line-length numbers share none.
+#   Level 2 adds every system linked to one canonical file (AGENTS.md when
+#   present) by symlink, import or pointer line, and requires level 1. With
+#   fewer than two systems there is nothing to agree with: both signals are
+#   null and the row is not applicable (fewer_than_two_systems, #1407), never 0. Graded measured: it compares the
+#   files and their links at the commit, as instruction_claims.failed does.
+# - Skill disclosure reads skill_disclosure.files_breaking (lib/skill_disclosure.py,
+#   #1045): every SKILL.md and agent definition has a body of 500 lines or fewer, 5000
+#   estimated tokens or fewer, a name and a description of 1024 characters or fewer, and
+#   references that resolve one level deep. Since #1894 a skill's name is 64 lowercase
+#   letters, digits or hyphens without anthropic or claude, its description is in the third
+#   person, and no skill or agent file has a backslash path or an instruction tied to a date
+#   outside an "Old patterns" section. A repository with no such file has nothing to
+#   measure: the row is unknown (no_skill_files), never met. Read per skill unit only
+#   (unit_kinds = ["skill"]); it gates no Step. Graded measured: it reads the files'
+#   structure at the commit.
+# - Skill script tests reads skill_script_tests.skills_untested (lib/skill_script_tests.py,
+#   #1045): every skill that holds scripts has tests beside them in its own folder. It
+#   measures presence, not coverage: /assess runs no suite. Tests only outside the folder are
+#   named (tested_elsewhere) but do not count, since they do not ship with the skill. With no
+#   skill holding a script the row is unknown (no_skill_scripts), never met. Read per skill
+#   unit only (unit_kinds = ["skill"]); it gates no Step. Graded measured.
+# - Secrets guard (lib/secrets_guard.py, #1173). Level 1 reads secrets_guard.configured: a
+#   secrets hook in the pre-commit config or a secrets scan in CI. Graded config_only (a hook
+#   can be skipped with --no-verify), so it is listed, not counted. With no guard found and a
+#   GitLab include that could hold a scan not read, level 1 is unknown (ci_includes_unresolved),
+#   never unmet (#1350, reversing #1173). Level 2 reads
+#   secrets_guard.enforcement.present: a guard nobody can skip, a secrets scan in CI or GitHub
+#   push protection (read on the platform pass). Graded measured and counted. With no CI scan on
+#   a GitHub repository and the settings not read, level 2 is unknown
+#   (secret_scanning_not_read), never unmet, and so is a GitLab repository whose CI includes a
+#   file that could hold the scan and was not read (ci_includes_unresolved), and so is a GitLab
+#   scan job under rules, only/except or an uncertain when (gitlab_rules_unevaluated): GitLab rules
+#   are not evaluated, so such a job is never read met. It gates no Step.
+# - Personal data in skill text reads skill_personal_data.files_with_personal_data
+#   (lib/skill_personal_data.py, #1045): no SKILL.md, agent definition or skill references/
+#   file holds a detected kind: email, phone, home path, IP address, SSH login, key or
+#   credential (a known provider key at its length, or a high-entropy value assigned to a
+#   credential name, #1196); a credential-shaped assignment with an example value is counted
+#   (credential_candidates) and never makes it unmet. Precision first, so met means none of these kinds was found, not that the text holds
+#   no personal data of any kind; personal names are not detected. A finding names the file
+#   and the kind, never the data. With no skill or agent file the row is unknown
+#   (no_skill_files), never met. Read per skill unit only; it gates no Step. Graded measured.
+# - Contributor files reads contributor_files.guide.present and policy.present
+#   (lib/contributor_files.py, #1045): a CONTRIBUTING guide and a SECURITY policy (or a link
+#   to GitHub private vulnerability reporting) at the root, in .github/ or in docs/, or the
+#   owner's shared policy in its .github repository, which GitHub shows on the repository.
+#   With no policy in the tree and the owner's not read (offline, a non-GitHub remote), the
+#   policy is unknown (org_policy_not_read), never missing. Issue and pull or merge request
+#   templates are recorded, not required. A knowledge base (archetype knowledge-base) takes
+#   no code patches: the row is unknown (knowledge_base), never unmet. It gates no Step.
+#   Graded measured (head_structure) for both sources: the guide and a policy in the tree
+#   are read at the commit, an owner's policy by a live GitHub read, and policy.source
+#   (repo or org) names which.
+# - Model-backed CI jobs are gated reads ci_model_jobs.ungated (lib/ci/ci_model_jobs.py,
+#   #1242): no CI job that calls a model API (an eval harness, an agent action or the Claude
+#   Code CLI, a model-provider secret, pytest -m eval or an evals/ path) runs on every
+#   default-branch push or every pull request update without a gate: a paths filter, a
+#   schedule or manual trigger only, a label, pull request types without synchronize, or
+#   GitLab rules:changes. cancel-in-progress is recorded, not a gate. A positive condition,
+#   not a hazard: met when every model-backed job is gated. With no model-backed job the row
+#   is unknown (no_model_jobs); with none ungated but a trigger this reader cannot settle,
+#   or a job it cannot read, unknown (trigger_unresolved, ci_jobs_unread), never met. It
+#   gates no Step. Graded measured (head_structure), read from the committed CI files.
+# - Agent eval suites run in CI with a baseline reads ci_model_jobs.agent_evals.present
+#   (lib/ci/agent_evals.py, #850): a folder named as an eval suite (evals, eval,
+#   evaluations, llm_evals, agent-evals ..., or a test tier agent, agents or llm under a
+#   test root) that names a model provider, client or harness, or holds a recorded-response
+#   fixture, is run by a committed CI file (a run: or script: command, or a working-directory:,
+#   with: or args: value, names its path, its dotted module or its folder as a pytest -m
+#   marker, directly or through one Makefile, justfile or package.json target), and
+#   holds a committed baseline: a snapshot, cached responses, a tool-budget file or a
+#   baseline or golden file. An eval folder with no model reference (an expression
+#   evaluator) is set aside. A paths filter is a trigger, not a run. With no suite, or none
+#   both run and baselined, unmet; with a baselined suite no CI file read names and a CI file
+#   or include not read, unknown (eval_ci_unread). It gates no Step. Graded measured
+#   (head_structure), read from the committed files.
+# - Docs kept true by CI reads doc_staleness.kept_true.present (lib/ci/docs_kept_true.py,
+#   #852): a committed CI file (GitHub Actions or .gitlab-ci.yml), directly or through a
+#   committed script or make recipe it runs, regenerates files and then fails on a diff
+#   (git diff --exit-code or --quiet after a regenerating command in the same job), runs a
+#   verify-<x> script whose update-<x> sibling is tracked, or runs doc examples as tests
+#   (--doctest-modules, --doctest-glob, python -m doctest, a Sphinx doctest builder,
+#   cargo test --doc, pytest --markdown-docs, mdtest; or pytest where the root pytest
+#   configuration adds a doctest flag). A diff whose failure cannot fail the job (|| echo
+#   changed, continue-on-error) is masked under the #775 rule and does not count. With
+#   none found and a CI file of a system this reader does not parse, unknown (ci_not_read),
+#   never unmet. A doc in a subtree such a check names is not reported stale. It gates no
+#   Step. Graded measured (head_structure), read from the committed files.
+# - API compatibility checks CI runs reads api_compat.present (lib/ci/api_compat.py, #853):
+#   a committed CI file (GitHub Actions, local actions inlined, or .gitlab-ci.yml), directly or
+#   through the shared CI-step follower (a committed script, a make recipe, a Maven goal or
+#   Gradle plugin bound to the asked task) or one root package.json script, invokes a
+#   compatibility tool: apidiff, api-extractor run (not --local), griffe check, cargo
+#   semver-checks, buf breaking, japicmp or revapi, in a form that can turn the job red
+#   (apidiff needs an exit check, japicmp a fail flag or setting), or a step uses
+#   cargo-semver-checks-action or buf-breaking-action. Or a tracked test pins the public exports
+#   (a Python == comparison of __all__ with a literal list of names, read with ast; Object.keys of a module
+#   against a snapshot or literal in a JS or TS test) and CI runs tests
+#   (ci_checks.enforced_test_runs). An install, --help, a masked line (|| true,
+#   continue-on-error, allow_failure), a GitLab after_script, an idle job (when: never or
+#   manual) and a hidden job no running job extends do not count. A tool named only in a build
+#   file is declared, listed and never counted; docs never declare. Unknown with
+#   tests_not_read when a pinning test is tracked and the test run is not settled, and with
+#   ci_not_read when a declared tool may run in a CI file this reader cannot follow. An
+#   API-surface ratchet test and a migration check are known not detected. It is evidence
+#   for the architecture practice (layer 4) too, and gates no Step. Graded measured
+#   (head_structure), read from the committed files.
+# - Skill library reads skill_library.present (lib/skill_library.py, #848): at least one
+#   committed SKILL.md with clean frontmatter (a name and a description) in a known skill
+#   location, a skills/ folder at the root, in a harness folder (.claude, .agents, .gemini,
+#   .codex, .github, .cursor, .opencode) or in plugins/<name>/. Files under node_modules,
+#   vendored or fixture folders, files outside a known location and symlinks that resolve
+#   outside the repository do not count. A symlink sharing one tree across harnesses, a
+#   skills-lock.json and a hashed marketplace manifest are evidence, not counted. Files and
+#   link targets are read at HEAD. Outside a git repository, or with no commit, nothing is
+#   committed to list: unknown (not_a_git_repository), never unmet. It gates no Step. Graded measured (head_structure), read from the committed files.
+# - Ratchets and repo-owned guards (lib/ci/repo_guards.py, #854). repo-guards reads
+#   repo_guards.present: a CI job on an ordinary trigger runs, directly or through a script,
+#   make recipe or local action the shared CI-step follower reads, one of a lint baseline that
+#   a lint command or check script reads and that a tracked command updates or prunes; a
+#   boundary checker (import-boss, lint-imports, tach check, a check_layers or verify-imports
+#   script, an ArchUnit-style test that a CI test run covers); or a file-size cap. A baseline
+#   no CI step reads, a benchmark baseline, a masked line (|| true), a GitLab after_script and
+#   an install do not count. It is evidence for the linter and architecture practices, kept as
+#   its own condition because a criterion list is an AND and those rows read other signals.
+#   With none found, a guard on an unsettled trigger is unknown (trigger_unknown) and an
+#   unread CI system or step is unknown (ci_not_read), never unmet. repo-guard-tested reads
+#   repo_guards.guard_tested: a guard that is a committed script has a tracked test file
+#   named for it that names it. It requires repo-guards.1, and repo-guards.1 names it as its
+#   guarded_by guard. With guards that are only third-party tools it is unknown
+#   (no_guard_script). Both are tagged structure, gate no Step and are graded measured
+#   (head_structure), read from the committed files.
+# - Agent jobs run with least privilege reads agent_ops.summary.agent_jobs_least_privilege
+#   (lib/agents/agent_job_scope.py, #849): every committed workflow job that runs an agent
+#   (an agent action, claude -p, codex exec or a named model, followed through local actions
+#   and reusable workflows; a gh-aw source is one agent job) has an effective token scope with
+#   no write: its own permissions:, else the workflow's, so a job-level write override fails.
+#   id-token: write is not a write. An undeclared scope is unmet. A turn or budget cap is
+#   recorded, never counted. Its hazard, agent-job-write-access (polarity hazard, never
+#   counted), reads agent_ops.summary.agent_job_write_access: an agent job with a write scope
+#   and no split, where a split is gh-aw safe-outputs or another job that needs the agent
+#   job and can write. A job calling a local reusable workflow takes the called agent jobs'
+#   scope, capped by its own. With no agent job both are unknown (no_agent_jobs); a scope that cannot be read and
+#   settles nothing is unknown (agent_job_scope_unread), never met. They gate no Step.
+#   Graded measured (head_structure), read from the committed workflow files.
+# - Agent rewrites instructions (lib/agents/agent_instruction_rewrite.py, #858): a hazard
+#   (polarity hazard, never counted) with blocks = "ci_runs_tests". It reads
+#   agent_ops.summary.agent_instruction_rewrite: agent jobs that can write files (a contents
+#   or write-all scope, or gh-aw safe-outputs create-pull-request or
+#   push-to-pull-request-branch) while the root AGENTS.md or CLAUDE.md, a committed
+#   instruction file, the job's own workflow and its gh-aw .lock.yml, a local reusable
+#   workflow or local action that workflow runs, a file its gh-aw frontmatter imports:
+#   names (#1600), or the CODEOWNERS file itself has no owner in the committed CODEOWNERS (the last matching line names one). Unknown under the same codes as agent-job-write-access,
+#   never met. Graded measured (head_structure), read from the committed files.
+# - CI hazards (lib/ci/ci_hazards.py, #828): two hazards (polarity hazard, never counted) that
+#   name blocks = "ci_runs_tests", so while either is met the ci_runs_tests gate does not hold
+#   and Step 3 stays out of reach; the tally does not move. ci-skip-label reads
+#   ci_hazards.skip_labels: a pull request label that skips every check job of every GitHub Actions
+#   workflow running a check on pull requests (a job's if: !contains(...labels..., '<label>')
+#   with no ||, or a needs: on such a job). With no such workflow it is unknown (no_pr_checks).
+#   ci-test-failures-ignored reads ci_hazards.test_failures_ignored: a committed file sets
+#   maven.test.failure.ignore or testFailureIgnore to true (a CI file, a Jenkinsfile,
+#   .mvn/maven.config, a reactor pom, or a script, recipe, action or pom a CI step leads to,
+#   through the shared CI-step follower). With no CI file and no root pom it is unknown
+#   (no_ci_files). Both graded measured (head_structure), read from the committed files.
+# - Instruction files skipped by pull request checks (lib/ci/ci_path_filters.py, #857): a
+#   hazard, ci-instructions-unchecked (polarity hazard, never counted), that names
+#   blocks = "instructions", so while it is met the instructions gate does not hold and Step 2
+#   stays out of reach; the tally does not move. It reads ci_hazards.instructions_unchecked:
+#   the tracked instruction files (instruction_files.INSTRUCTION_FILE_PATHS) that every GitHub
+#   Actions pull request workflow filters out (paths-ignore matches it, or no paths pattern lets
+#   it through). A filter it cannot read, or an empty one, lets every file through. With no pull
+#   request workflow that runs a check it is unknown (no_pr_checks). Graded measured (head_structure).
+# - AI governance (lib/ai_governance.py, #851). ai-policy-enforced reads ai_governance.enforced:
+#   a GitHub Actions workflow on pull_request or pull_request_target reads the pull request
+#   body or the commit trailers, names an AI disclosure or attribution marker, and fails the
+#   run or labels the pull request (in its own text, a local action, or a script one of its
+#   lines runs). With no workflow on pull requests it is unknown (no_pr_workflows). Graded
+#   measured (head_structure). ai-policy-declared reads ai_governance.policy_declared: an
+#   AI_POLICY.md at the root, in .github/ or in docs/, or a pull request template checkbox whose
+#   own line names AI and disclosure wording. Graded declared (head_text): listed, never
+#   counted. A Copilot instruction file that declines Copilot review for the whole repository
+#   is not a row: it is a decline record (owner_exclusions.declines, source copilot_opt_out)
+#   shown as a DECLINED badge that sets no condition aside. Neither row gates a Step.
+# - Backlog kept agent-ready (lib/backlog_ready.py, #1322, and lib/backlog_ready_outcomes.py,
+#   #1323; placed by #1324): level 1 reads the intake configuration committed at HEAD, all of
+#   backlog_ready.required_form_field, untriaged_on_open, ready_label_documented and
+#   stale_job_safe. It is config_text, so it is listed, never counted. Level 2 reads the issue
+#   tracker through the platform pass, all of first_response_met, untriaged_met and
+#   close_open_met against the [backlog_ready] thresholds in .assess/config.toml. It is platform
+#   evidence, graded verified and counted. Both levels are tagged agent_context and
+#   governance. Without --platform, or with gh or glab signed out,
+#   level 2 is unknown (no_network, no_platform_auth, unsupported_host), never unmet; a read that
+#   stopped at its page cap is unknown for the metric it would bias (window_truncated,
+#   open_truncated). It gates no Step.
+# - Layer 8 counts the agent_ops booleans only; /assess also weighs evidence
+#   of repeated AI work cycles, which no scan measures. A settings hook event
+#   counts toward hooks_present only when it holds a hook that does
+#   something: a prompt, agent, http or mcp_tool hook, or a command other
+#   than true, : or exit 0. An empty event list or a hook with no type does
+#   not count (#922). The other harnesses' files widen both level 1 and the
+#   hook criterion, never adding a condition (lib/agents/harness_settings.py,
+#   #846): hook events in .gemini/settings.json, .cursor/hooks.json and
+#   Copilot's .github/hooks/*.json count as Claude settings hooks do, and VS
+#   Code's chat.tools.terminal.autoApprove rules count as permission entries.
+#   A tracked hook file renamed with a .disabled suffix, while no live hook
+#   counts and agent_work_present is not false, is a decline record (owner_exclusions.declines, source
+#   hooks_disabled) that reads level 2 declined, not unmet. Level 2's second criterion, agent_work_present, is met by a
+#   routine file, a scheduled agent workflow (#815) or an issue or pull request
+#   workflow that runs an agent (#847): one condition, never two. Not measured
+#   (agent_workflows_unread) when only another repository's reusable workflow may
+#   hold the agent.
+#
+# Conditions, the verified tally and Steps (lib/scoring/level_tally.py, #744): each
+# row level is also one condition, <row id>.<level>. Only conditions whose
+# signals are measured or verified (lib/scoring/level_signals.py) are counted; the
+# rest are listed. A condition reads its own criteria; "requires" names a real
+# dependency (mutation credit needs CI running tests). The [[steps]] at the end
+# are the autonomy Steps. A Step needs its gates and nothing else, each a
+# row's conditions up to a level, whatever their grade. The gates are
+# cumulative foundations (#1641): each Step names what can be delegated and
+# gates on the evidence that makes that delegation safe, keeping every gate
+# below it. Step 2, Supervised agent changes: instructions (layer-0-instructions
+# up to level 2, kept whole: a named check command, no failed instruction
+# claim, the 200-line budget). Step 3, Unattended agent changes: ci_runs_tests
+# (layer-5-ci.1), review (layer-7-review.1), linters (layer-3-linters.1) and
+# secrets_guard (secrets-guard.1). Step 4, Autonomous loops: coverage_gate
+# (layer-6-coverage.1), wide_review (layer-7-review up to level 2),
+# agent_permissions (layer-8-agent-ops.1) and boundaries
+# (layer-4-architecture.1). A gate whose evidence was not read is not
+# measured, never unmet: review reads not measured on a headless run without
+# --platform and no committed AI review step, so such a run reads "Step 2,
+# Step 3 not measured" (lib/scoring/step_reading.py, #1640). There is no count
+# threshold (#1083), so a condition added to the model never moves a Step.
+#
+# Truth tags (lib/scoring/levels_fields.py, #843): every condition carries "truth",
+# one or more of behaviour, contracts, docs, structure, agent_context,
+# agent_runtime, governance and supply_chain: the truth it keeps honest. Tags
+# replace layers as the organising frame; the row ids keep their layer
+# numbers only so the legacy layer alias resolves models written before
+# #843. A condition with several tags counts once. Tags change no level, no
+# tally and no Step.
+#
+# Exit review (lib/scoring/levels_fields.py, #1086): a condition may carry
+# predicted = "lower_revert" | "lower_rework" | "none" and review = YYYY-MM-DD
+# (an unquoted TOML date), both or neither: the direction it should move the
+# agent-outcome measure (#1085) and when /fleet history is checked for it. No
+# condition here has one yet; a condition PR adds its own. They change no
+# criterion, state, tally or Step.
+#
+# Decision lines (lib/scoring/decision_lines.py, #1643): every row and Step
+# carries decides, the decision its result supports, and blind_to, what the
+# evidence cannot show and which evidence class (static, runtime or practice)
+# would show it. A caller's own model may leave both out. They change no level,
+# no tally and no Step.
+#
+# Changing a criterion changes results: bump "version" with every edit.
+# History: skills/assess/changes/history/levels_default.md, newest entry first.
+version = "default-2026.12.01"
+
+[[rows]]
+id = "layer-0-instructions"
+title = "Agent instructions"
+decides = "Whether an agent can start work from the repository's own instruction file and check its work with a named command."
+blind_to = "The scan reads the file, not whether agents follow it. Practice evidence from reviewed agent changes would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context"]
+  criteria = [
+    { signal = "layer_grades.instruction_file_present", op = "eq", value = true },
+  ]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_context", "docs"]
+  criteria = [
+    { signal = "agent_environment.check.named_total", op = "gt", value = 0 },
+    { signal = "instruction_claims.failed", op = "eq", value = 0 },
+    { signal = "nested_instructions.budget.claude_code.lines", op = "lte", value = 200 },
+  ]
+
+[[rows]]
+id = "layer-1-liveness"
+title = "Runtime legibility"
+decides = "Whether an agent can see what the running system does, through logs, metrics or traces it can read."
+blind_to = "The scan finds the wiring in the code, not output from a running service. Runtime evidence would show the signals arrive."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_runtime"]
+  criteria = [{ signal = "observability.rung", op = "gte", value = 1 }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_runtime"]
+  criteria = [{ signal = "observability.rung", op = "gte", value = 3 }]
+
+[[rows]]
+id = "layer-2-design"
+title = "Code design (module structure)"
+decides = "Whether the code splits into modules an agent can change one at a time."
+blind_to = "The import graph is static evidence. It cannot show coupling through shared data while the code runs, which runtime evidence would show."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["structure"]
+  criteria = [{ signal = "structure.modularity_q", op = "gte", value = 0.3 }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["structure"]
+  criteria = [
+    { signal = "structure.cross_package_edges", op = "gt", value = 0 },
+    { signal = "structure.front_door_ratio", op = "gte", value = 0.9 },
+  ]
+  requires = ["layer-2-design.1"]
+
+[[rows]]
+id = "layer-3-linters"
+title = "Linters run in CI, suppression cap"
+decides = "Whether CI runs a linter and keeps suppressions few, so style slips stop before review."
+blind_to = "The scan sees the lint step in the CI file, not its results. Runtime evidence from CI runs would show it stops a change."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["structure"]
+  criteria = [{ signal = "ci_checks.lint_runs", op = "eq", value = true }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["structure"]
+  criteria = [
+    { signal = "promissory_markers.families.suppression.stale", op = "lte", value = 10 },
+    { signal = "promissory_markers.aging_reliable", op = "eq", value = true },
+  ]
+  requires = ["layer-3-linters.1"]
+
+[[rows]]
+id = "layer-4-architecture"
+title = "Architecture boundaries and size"
+decides = "Whether the repository states its module boundaries and keeps source files small enough to read whole."
+blind_to = "A stated boundary is static evidence that cannot show changes respect it. Runtime evidence from a boundary check in CI would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["structure"]
+  criteria = [{ signal = "structure_drift.tier_0.boundary_patterns", op = "gt", value = 0 }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["structure"]
+  criteria = [{ signal = "stats_summary.loc_by_class.source.p95", op = "lte", value = 500 }]
+  requires = ["layer-4-architecture.1"]
+
+[[rows]]
+id = "layer-5-ci"
+title = "CI and the agent's local check"
+decides = "Whether CI runs tests that can stop the job, with the agent's tools pinned so its local check matches CI."
+blind_to = "The scan reads whether CI runs a test command, not whether the tests catch a change that stops the code working. Runtime evidence from CI outcomes would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["behaviour"]
+  criteria = [{ signal = "ci_checks.enforced_test_runs", op = "eq", value = true }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_runtime", "supply_chain"]
+  criteria = [{ signal = "agent_environment.pinning.unlocked_total", op = "eq", value = 0 }]
+
+[[rows]]
+id = "layer-6-coverage"
+title = "Coverage gates and truth pressure"
+decides = "Whether a coverage gate is enforced, and whether a mutation run tests that the tests catch changes."
+blind_to = "Coverage shows the lines that ran, and the mutation signal shows that a run happened, not its kill rate. Runtime evidence from the mutation results would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["behaviour"]
+  criteria = [{ signal = "coverage_gate.enforced_meets_minimum", op = "eq", value = true }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["behaviour"]
+  criteria = [{ signal = "test_pressure.mutation_run", op = "eq", value = true }]
+  requires = ["layer-5-ci.1"]
+
+[[rows]]
+id = "layer-7-review"
+title = "Review on merged pull requests"
+decides = "Whether merged changes show review, and at level 2 whether most were reviewed and approved."
+blind_to = "Static and practice evidence show that a review happened, not how closely the reviewer read. No evidence class reads review depth."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "review_evidence.present", op = "eq", value = true }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["governance"]
+  criteria = [
+    { signal = "review_reality.reviewed_share", op = "gte", value = 0.8 },
+    { signal = "review_reality.approved_share", op = "gte", value = 0.5 },
+  ]
+  # Wide review counts only once some review is evidenced at all (#934).
+  requires = ["layer-7-review.1"]
+
+[[rows]]
+id = "layer-8-agent-ops"
+title = "AI project management"
+decides = "Whether agent permissions are committed, and agent work runs with hooks and routines the repository owns."
+blind_to = "Static evidence shows the settings files, not what agents did under them. Runtime evidence from agent session logs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "agent_ops.summary.permissions_encoded", op = "eq", value = true }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_runtime"]
+  criteria = [
+    { signal = "agent_ops.summary.hooks_present", op = "eq", value = true },
+    { signal = "agent_ops.summary.agent_work_present", op = "eq", value = true },
+  ]
+
+[[rows]]
+id = "doc-freshness"
+title = "Documentation freshness"
+decides = "Whether the docs were updated close in time to the code they describe."
+blind_to = "Commit dates are static evidence, and a recently edited doc can still be wrong. Runtime evidence from a doc check in CI would show it agrees with the code."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["docs"]
+  criteria = [{ signal = "doc_staleness.summary.stale_pct", op = "lte", value = 50 }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["docs"]
+  criteria = [{ signal = "doc_staleness.summary.stale_pct", op = "lte", value = 20 }]
+
+[[rows]]
+id = "docs-kept-true"
+title = "Docs and generated files kept true by CI"
+decides = "Whether CI checks that docs and generated files still match their source."
+blind_to = "The scan finds the check in the CI file, not its results. Runtime evidence from CI runs would show it stops a file that drifted."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["docs", "contracts"]
+  criteria = [{ signal = "doc_staleness.kept_true.present", op = "eq", value = true }]
+
+[[rows]]
+id = "api-compat"
+title = "API compatibility checked by CI"
+decides = "Whether CI compares each change with the published API before it merges."
+blind_to = "The scan finds the check, not the callers it protects. Runtime evidence from CI runs would show it stops an incompatible change."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["contracts", "structure"]
+  criteria = [{ signal = "api_compat.present", op = "eq", value = true }]
+
+[[rows]]
+id = "guardrails-stated"
+title = "Guardrails stated"
+decides = "Whether the instruction files state what an agent must not do, for the guardrails the scan looks for."
+blind_to = "A stated guardrail is static evidence that cannot show agents keep to it. Practice evidence from reviewed agent changes would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context"]
+  criteria = [{ signal = "guardrails.stated_pct", op = "gte", value = 50 }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_context"]
+  requires = ["guardrails-stated.1"]
+  criteria = [{ signal = "guardrails.stated_pct", op = "gte", value = 100 }]
+
+[[rows]]
+id = "agent-consistency"
+title = "Cross-agent instruction consistency"
+decides = "Whether the instruction files for different agents agree and link to one another."
+blind_to = "The scan compares the text of the files, not how each agent reads it. Runtime evidence from agent sessions would show they act alike."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context"]
+  criteria = [{ signal = "agent_consistency.conflicts", op = "eq", value = 0 }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_context"]
+  requires = ["agent-consistency.1"]
+  criteria = [{ signal = "agent_consistency.unlinked", op = "eq", value = 0 }]
+
+[[rows]]
+id = "skill-disclosure"
+title = "Skill disclosure"
+decides = "Whether each skill file keeps its detail in separate parts, so an agent reads only what a task needs."
+blind_to = "Static evidence shows the file layout, not which parts agents load. Runtime evidence from agent sessions would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context"]
+  criteria = [{ signal = "skill_disclosure.files_breaking", op = "eq", value = 0 }]
+
+[[rows]]
+id = "skill-script-tests"
+title = "Skill script tests"
+decides = "Whether every skill that ships a script also ships a test for it."
+blind_to = "The scan finds the test files, not whether they pass. Runtime evidence from CI runs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["behaviour"]
+  criteria = [{ signal = "skill_script_tests.skills_untested", op = "eq", value = 0 }]
+
+[[rows]]
+id = "secrets-guard"
+title = "Secrets guard"
+decides = "Whether a secrets guard is configured, and at level 2 enforced in CI or by push protection."
+blind_to = "Static evidence shows the configuration of the guard, not what it caught. Practice evidence from the secret alerts of the platform would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "secrets_guard.configured", op = "eq", value = true }]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["governance"]
+  criteria = [{ signal = "secrets_guard.enforcement.present", op = "eq", value = true }]
+
+[[rows]]
+id = "skill-personal-data"
+title = "Personal data in skill text"
+decides = "Whether skill text is free of personal data such as names and email addresses."
+blind_to = "The scan matches patterns in static evidence and can miss personal data in other forms. Practice evidence from a review of the skill text would show the rest."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "skill_personal_data.files_with_personal_data", op = "eq", value = 0 }]
+
+[[rows]]
+id = "model-ci-gated"
+title = "Model-backed CI jobs are gated"
+decides = "Whether every CI job that calls a model is gated, so an outside pull request cannot start it."
+blind_to = "The scan reads the workflow conditions, not who ran the jobs. Practice evidence from the run history of the platform would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "ci_model_jobs.ungated", op = "eq", value = 0 }]
+
+[[rows]]
+id = "agent-evals"
+title = "Agent eval suites run in CI with a baseline"
+decides = "Whether CI runs agent eval suites against a stored baseline."
+blind_to = "The scan finds the eval job, not its scores. Runtime evidence from eval results would show whether agent quality holds."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_runtime", "behaviour"]
+  criteria = [{ signal = "ci_model_jobs.agent_evals.present", op = "eq", value = true }]
+
+[[rows]]
+id = "agent-least-privilege"
+title = "Agent jobs run with least privilege"
+decides = "Whether agent jobs in CI ask only for the permissions they need."
+blind_to = "Static evidence shows the declared permissions, not what the job used. Runtime evidence from job logs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_runtime", "governance"]
+  criteria = [{ signal = "agent_ops.summary.agent_jobs_least_privilege", op = "eq", value = true }]
+
+[[rows]]
+id = "agent-job-write-access"
+title = "Agent job write access"
+decides = "Whether an agent job in CI can write to the repository, a risk to remove or to guard."
+blind_to = "Static evidence shows the write permission, not whether the agent used it. Runtime evidence from job logs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_runtime", "governance"]
+  polarity = "hazard"
+  criteria = [{ signal = "agent_ops.summary.agent_job_write_access", op = "gt", value = 0 }]
+
+[[rows]]
+id = "agent-rewrites-instructions"
+title = "An agent job can rewrite its own instructions"
+decides = "Whether an agent job can rewrite its own instructions; while it can, the CI test gate does not hold."
+blind_to = "Static evidence shows the job could write the files, not that it did. Runtime evidence from job logs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context", "agent_runtime"]
+  polarity = "hazard"
+  blocks = "ci_runs_tests"
+  criteria = [{ signal = "agent_ops.summary.agent_instruction_rewrite", op = "gt", value = 0 }]
+
+[[rows]]
+id = "ci-skip-label"
+title = "A label skips every CI check"
+decides = "Whether one label lets a pull request skip every CI check; while it can, the CI test gate does not hold."
+blind_to = "The scan reads the workflow conditions, not how often the label is used. Practice evidence from labelled pull requests would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["behaviour"]
+  polarity = "hazard"
+  blocks = "ci_runs_tests"
+  criteria = [{ signal = "ci_hazards.skip_labels", op = "gt", value = 0 }]
+
+[[rows]]
+id = "ci-test-failures-ignored"
+title = "CI ignores test failures"
+decides = "Whether CI lets a test step end red while the change goes on. While it does, the CI test gate does not hold."
+blind_to = "Static evidence shows the setting that ignores a red step, not how often it hid one. Runtime evidence from CI runs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["behaviour"]
+  polarity = "hazard"
+  blocks = "ci_runs_tests"
+  criteria = [{ signal = "ci_hazards.test_failures_ignored", op = "gt", value = 0 }]
+
+[[rows]]
+id = "ci-instructions-unchecked"
+title = "Pull request checks skip the instruction files"
+decides = "Whether pull request checks skip changes to the instruction files; while they do, the instructions gate does not hold."
+blind_to = "The scan reads the CI path filters, not which pull requests changed instructions. Practice evidence from merged pull requests would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context", "governance"]
+  polarity = "hazard"
+  blocks = "instructions"
+  criteria = [{ signal = "ci_hazards.instructions_unchecked", op = "gt", value = 0 }]
+
+[[rows]]
+id = "contributor-files"
+title = "Contributor files"
+decides = "Whether the repository has a contributor guide and a policy file that a new contributor reads first."
+blind_to = "Static evidence shows the files exist, not that they are current or followed. Practice evidence from reviewed changes would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["docs"]
+  criteria = [
+    { signal = "contributor_files.guide.present", op = "eq", value = true },
+    { signal = "contributor_files.policy.present", op = "eq", value = true },
+  ]
+
+[[rows]]
+id = "ai-policy-enforced"
+title = "AI policy enforced on pull requests"
+decides = "Whether pull requests are checked against the AI use policy of the repository."
+blind_to = "The scan finds the check, not its results. Runtime evidence from CI runs would show it acts on a pull request."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "ai_governance.enforced", op = "eq", value = true }]
+
+[[rows]]
+id = "ai-policy-declared"
+title = "AI policy declared"
+decides = "Whether the repository states a policy on AI use for contributors."
+blind_to = "A declared policy is static evidence that cannot show contributors follow it. Practice evidence from merged pull requests would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["governance"]
+  criteria = [{ signal = "ai_governance.policy_declared", op = "eq", value = true }]
+
+[[rows]]
+id = "skill-library"
+title = "Skill library"
+decides = "Whether the repository keeps a skill library that agents can load for common tasks."
+blind_to = "Static evidence shows the skills exist, not that agents use them. Runtime evidence from agent sessions would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context"]
+  criteria = [{ signal = "skill_library.present", op = "eq", value = true }]
+
+[[rows]]
+id = "repo-guards"
+title = "Ratchets and repo-owned guards run in CI"
+decides = "Whether CI runs the ratchets and guards the repository owns, such as a limit on file size."
+blind_to = "The scan finds the guard in CI, not what it stopped. Runtime evidence from CI runs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["structure"]
+  guarded_by = "repo-guard-tested.1"
+  criteria = [{ signal = "repo_guards.present", op = "eq", value = true }]
+
+[[rows]]
+id = "repo-guard-tested"
+title = "Repo-owned guard is itself tested"
+decides = "Whether a guard the repository owns has its own test, so a change to the guard cannot quietly turn it off."
+blind_to = "The scan finds the test of the guard, not whether it passes. Runtime evidence from CI runs would show that."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["structure"]
+  requires = ["repo-guards.1"]
+  criteria = [{ signal = "repo_guards.guard_tested", op = "eq", value = true }]
+
+[[rows]]
+id = "backlog-ready"
+title = "Backlog kept agent-ready"
+decides = "Whether the issue backlog is kept ready for agents, with issue forms, triage on open and a documented ready label."
+blind_to = "Static evidence shows the forms and labels, and practice evidence the response times. Neither shows that a ready issue is clear enough to build."
+scope = "team"
+aggregation = "min"
+
+  [[rows.levels]]
+  level = 1
+  truth = ["agent_context", "governance"]
+  criteria = [
+    { signal = "backlog_ready.required_form_field", op = "eq", value = true },
+    { signal = "backlog_ready.untriaged_on_open", op = "eq", value = true },
+    { signal = "backlog_ready.ready_label_documented", op = "eq", value = true },
+    { signal = "backlog_ready.stale_job_safe", op = "eq", value = true },
+  ]
+
+  [[rows.levels]]
+  level = 2
+  truth = ["agent_context", "governance"]
+  criteria = [
+    { signal = "backlog_ready.first_response_met", op = "eq", value = true },
+    { signal = "backlog_ready.untriaged_met", op = "eq", value = true },
+    { signal = "backlog_ready.close_open_met", op = "eq", value = true },
+  ]
+
+[[steps]]
+step = 1
+name = "Assisted"
+decides = "A person writes each change, with help from an agent in the editor. Every repository starts here."
+blind_to = "Step 1 has no gates, so it rests on no evidence. Static evidence of a checked instruction file would show Step 2."
+
+[[steps]]
+step = 2
+name = "Supervised agent changes"
+decides = "An agent can make a change while a person watches each step. The instruction file names a check, and its claims hold."
+blind_to = "Static evidence shows the instructions, not that an agent follows them. Practice evidence from reviewed agent changes would show that."
+gates = [
+  { id = "instructions", row = "layer-0-instructions", level = 2 },
+]
+
+[[steps]]
+step = 3
+name = "Unattended agent changes"
+decides = "An agent can open a change for review with no person watching. CI runs the tests, merged changes show review, a linter runs and secrets are guarded."
+blind_to = "The scan reads whether CI runs a test command, not whether the tests catch a change that stops the code working; runtime evidence from CI outcomes would show that. A configuration-only or test-only repository can reach this Step with little review evidence, so read this Step as a check on files, not earned autonomy."
+gates = [
+  { id = "instructions", row = "layer-0-instructions", level = 2 },
+  { id = "ci_runs_tests", row = "layer-5-ci", level = 1 },
+  { id = "review", row = "layer-7-review", level = 1 },
+  { id = "linters", row = "layer-3-linters", level = 1 },
+  { id = "secrets_guard", row = "secrets-guard", level = 1 },
+]
+
+[[steps]]
+step = 4
+name = "Autonomous loops"
+decides = "Agents can run in loops that start work and carry it to merge. Coverage is gated, most changes are reviewed and approved, agent permissions are committed and boundaries are stated."
+blind_to = "Static evidence can show most of these gates, and practice evidence the review gates. Neither shows how agent loops behave over time; runtime evidence from CI outcomes on agent changes would show that."
+gates = [
+  { id = "instructions", row = "layer-0-instructions", level = 2 },
+  { id = "ci_runs_tests", row = "layer-5-ci", level = 1 },
+  { id = "review", row = "layer-7-review", level = 1 },
+  { id = "linters", row = "layer-3-linters", level = 1 },
+  { id = "secrets_guard", row = "secrets-guard", level = 1 },
+  { id = "coverage_gate", row = "layer-6-coverage", level = 1 },
+  { id = "wide_review", row = "layer-7-review", level = 2 },
+  { id = "agent_permissions", row = "layer-8-agent-ops", level = 1 },
+  { id = "boundaries", row = "layer-4-architecture", level = 1 },
+]

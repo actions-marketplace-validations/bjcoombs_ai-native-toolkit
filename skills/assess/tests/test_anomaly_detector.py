@@ -1,7 +1,7 @@
 """Tests for anomaly detection on /assess run output."""
 from __future__ import annotations
 
-from lib.anomaly_detector import detect_anomalies
+from lib.report.anomaly_detector import detect_anomalies
 
 
 def _ctx(**overrides) -> dict:
@@ -40,6 +40,12 @@ def test_no_anomalies_in_healthy_run() -> None:
 def test_zero_files_scored() -> None:
     anomalies = detect_anomalies(_ctx(stats_summary={"files_scored": 0}))
     assert "ZERO_FILES_SCORED" in {a.code for a in anomalies}
+
+
+def test_no_stats_sidecar_is_named_not_counted_as_zero() -> None:
+    anomalies = detect_anomalies(_ctx(stats_summary={"files_scored": None}))
+    zero = [a for a in anomalies if a.code == "ZERO_FILES_SCORED"]
+    assert len(zero) == 1 and zero[0].detail == "files_scored=null"
 
 
 def test_zero_complexity_with_files() -> None:
@@ -90,7 +96,7 @@ def _mismatch(score: int, line_count: int, subscores: dict[str, int]) -> bool:
 
 
 def test_grade_mismatch_skips_an_f_the_penalties_explain() -> None:
-    """A long file that scored above the F cutoff before the size curve and
+    """A long file that scored above the F cutoff before the size penalty and
     content penalties is the grader working as designed."""
     assert not _mismatch(0, 400, {"score_before_penalties": 30, "bloat_penalty": 30})
     assert not _mismatch(15, 300, {"score_before_penalties": 25, "bloat_penalty": 10})

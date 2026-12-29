@@ -1,6 +1,6 @@
 """Emit the frozen-harness CI workflow for /assess (the third end-of-run offer).
 
-Thin CLI over ``lib.ci_workflow.emit_ci_workflow``. The orchestrator (SKILL.md
+Thin CLI over ``lib.report.ci_workflow.emit_ci_workflow``. The orchestrator (SKILL.md
 Step 6.5) runs this after the user accepts the "freeze this into a repeatable
 check?" offer. It writes ``.github/workflows/assess-gate.yml`` into the target
 repo, pinning a published toolkit release and baking in the toolchain it found.
@@ -38,14 +38,14 @@ Run:
 # ///
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from lib.ci_workflow import DEFAULT_PATHS_IGNORE, emit_ci_workflow, find_path_filtered_workflow
+from lib.plugin_version import UNKNOWN, read_version
+from lib.report.ci_workflow import DEFAULT_PATHS_IGNORE, emit_ci_workflow, find_path_filtered_workflow
 
 
 _REPO = "bjcoombs/ai-native-toolkit"
@@ -61,15 +61,12 @@ def _running_version() -> str | None:
     """The running plugin's version from ``.claude-plugin/plugin.json``.
 
     scripts/assess_emit_workflow.py -> scripts/ -> skills/assess/ -> skills/ -> repo root.
-    Same lookup as ``assess_core._read_plugin_version``; not imported from there
-    because that module pulls the whole analysis stack and its dependencies.
+    The same lookup as ``lib.run.run_setup.read_plugin_version``, through the stdlib-only
+    ``lib.plugin_version`` (``lib.run.run_setup`` pulls the whole analysis stack), so the
+    standalone skill reads its build's version file (#1166).
     """
-    plugin_json = Path(__file__).resolve().parents[3] / ".claude-plugin" / "plugin.json"
-    try:
-        version = json.loads(plugin_json.read_text(encoding="utf-8")).get("version")
-    except (OSError, json.JSONDecodeError):
-        return None
-    return str(version) if version else None
+    version = read_version(Path(__file__).resolve().parents[3] / ".claude-plugin" / "plugin.json")
+    return None if version == UNKNOWN else version
 
 
 def _run(cmd: list[str]) -> tuple[int, str, str]:
@@ -78,7 +75,8 @@ def _run(cmd: list[str]) -> tuple[int, str, str]:
     The only door to the network (tests stub it), via ``gh`` / ``git`` on PATH.
     """
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=20, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, "", str(exc)
     return out.returncode, out.stdout, out.stderr
@@ -153,7 +151,8 @@ def _default_branch(repo_root: Path) -> str:
     try:
         out = subprocess.run(
             ["git", "-C", str(repo_root), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=5, check=False,
         )
         ref = out.stdout.strip()
         if ref:
@@ -193,7 +192,7 @@ def _path_filters(repo_root: Path, paths: list[str], paths_ignore: list[str]) ->
         return [], []
     globs = ", ".join(DEFAULT_PATHS_IGNORE)
     print(
-        f"Applied the default paths-ignore ({globs}): {source.relative_to(repo_root)} "
+        f"Applied the default paths-ignore ({globs}): {source.relative_to(repo_root).as_posix()} "
         "already filters pull requests by path, so docs-only and .assess/-only PRs skip "
         "the gate, and doc-truth findings (lying_map, orphaned_understanding) no longer "
         "gate them. A skipped PR reports no gate check at all, so a required status check "

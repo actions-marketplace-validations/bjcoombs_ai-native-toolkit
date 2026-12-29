@@ -1,0 +1,41 @@
+# Shell scripts keep LF endings in every checkout. Git for Windows defaults to
+# core.autocrlf=true, and bash under Git Bash reads a CRLF script as
+# $'\r'-suffixed commands (#753).
+*.sh text eol=lf
+
+# The generated measures catalog is byte-compared against the generator's LF output
+# (skills/assess/tests/test_catalog.py, #794), so it stays LF on Windows too.
+docs/what-we-measure.md text eol=lf
+skills/assess/references/measures.json text eol=lf
+docs/checks.html text eol=lf
+
+# Generated files and goldens: never hand-edit or hand-merge them. On a merge
+# conflict in any of them, take either side, then run `make regen`, which
+# rewrites every one (docs/contributing/ci.md). tests/test_make_regen.py reads
+# this list: it overwrites each file below and checks `make regen` restores it.
+docs/what-we-measure.md linguist-generated
+skills/assess/references/measures.json linguist-generated
+docs/checks.html linguist-generated
+skills/assess/references/counts-only.md linguist-generated
+skills/assess/references/signals.schema.json linguist-generated
+skills/fleet/references/*.schema.json linguist-generated
+skills/assess/tests/fixtures/fleet_data/*.json linguist-generated
+skills/assess/tests/fixtures/fleet_diagrams/repos.jsonl linguist-generated
+skills/assess/tests/fixtures/fleet_diagrams/expected-* linguist-generated
+skills/assess/tests/fixtures/assess_diagrams/expected-* linguist-generated
+skills/assess/tests/fixtures/fleet_trends/history/** linguist-generated
+skills/assess/tests/fixtures/fleet_trends/expected-* linguist-generated
+skills/assess/tests/fixtures/fleet_heatmap/groups.jsonl linguist-generated
+skills/assess/tests/fixtures/fleet_heatmap/earlier/groups.jsonl linguist-generated
+skills/assess/tests/fixtures/fleet_heatmap/expected*.svg linguist-generated
+skills/assess/tests/fixtures/fleet_golden/repos.jsonl linguist-generated
+skills/assess/tests/fixtures/fleet_golden/levels/repos.jsonl linguist-generated
+skills/assess/tests/fixtures/fleet_golden/levels/run.json linguist-generated
+skills/assess/tests/fixtures/fleet_golden/levels/level.json linguist-generated
+skills/assess/tests/fixtures/fleet_next_steps/expected/** linguist-generated
+skills/assess/tests/fixtures/golden/decomposition-parity-report.md linguist-generated
+skills/assess/tests/fixtures/golden/card-*.md linguist-generated
+
+# The /assess tour's sample repository and fix (#1102, #1149): LF in every checkout, so the
+# sample's commits, and so its report, are the same on Windows.
+skills/assess/tour/** text eol=lf

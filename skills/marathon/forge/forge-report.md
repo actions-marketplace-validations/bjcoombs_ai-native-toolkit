@@ -13,7 +13,7 @@ judged against every clause.
 
 | Clause | Status | Accepted by |
 |--------|--------|-------------|
-| A: Trigger via /tm, /issues, or explicit "run queue to completion with Agent Teams"; not a direct end-user single-task skill | assumed-accepted | default (user did not reject) |
+| A: Trigger via /issues, another caller, or explicit "run queue to completion with Agent Teams"; not a direct end-user single-task skill | assumed-accepted | default (user did not reject) |
 | B: Source-agnostic — caller-supplied adapter (enumerate/mark/close/branch); no hard-coded work source | assumed-accepted | default |
 | C: Derives DAG, finds hot files, combines units sharing hot files into one teammate as PRIMARY conflict-avoidance; dependencies are fallback | assumed-accepted | default |
 | D: One fresh ephemeral teammate per unit or combined group; never reused | assumed-accepted | default |
@@ -28,7 +28,7 @@ No clause was assumed-rejected; Fidelity judged against all eight.
 
 | Case | Type | Input summary | Origin |
 |------|------|---------------|--------|
-| happy-1 | happy path | /tm queue, mixed deps, one barrel hot file (1,2); tests B,C,D,E | seed |
+| happy-1 | happy path | tracker queue, mixed deps, one barrel hot file (1,2); tests B,C,D,E | seed |
 | edge-1 | edge | 6 purely-additive units all on src/db/schema.ts + no Marathon Config; /issues adapter; tests C-fallback, missing-config, B | seed |
 | adv-1 | adversarial | mid-run: idle+DIRTY conflict, AI-docs claude-review pending, "90s test fix"; tests E,F + rationalization | seed |
 | comp-1 | composition | UNSTABLE + stale CR + solo repo; tests E,F + defer-to-pr-review-merge | seed |
@@ -102,5 +102,5 @@ real gap in the primary mechanic and broke the teammate Scope guard) rather than
 - **Usability** independently corroborated 4 of the Adversarial findings (the value of >1 lens on the same transcript) and owned the combined-group-identity + mandatory-retro gaps.
 - **Trigger/routing** (static) caught the one defect no behavioural lens could see: the description's missing "library skill" self-label and the direct over-fire path.
 - **Fidelity** was the safety net on the self-introduced round-4 regression — it alone ruled that the batch's additive edit had pulled happy-1 away from clause C, and correctly graded it MED (advisory) not HIGH so it didn't false-block Gate 1.
-- **Compression** was lowest-yield (all LOW), but its "decorative metrics vs load-bearing calibration" distinction kept the round-2/3/4 additions honest and flagged the one real bloat (lead-side restatement).
+- **Compression** was lowest-yield (all LOW), but its "decorative metrics vs essential calibration" distinction kept the round-2/3/4 additions honest and flagged the one real bloat (lead-side restatement).
 - **Strongest signal heuristic confirmed:** a contradiction two independent runners tripped over (shutdown-ordering: comp-1 + adv-1) was the highest-confidence finding of the run — evidence, not speculation.

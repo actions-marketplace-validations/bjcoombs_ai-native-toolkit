@@ -15,10 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from assess_core import build_run_context
+from assess_core import build_and_publish_run
 from assess_finalize import FinalizeValidationError, finalize_run
-from lib.badge import maturity_band
-from lib.wiki_writer import (
+from lib.report.wiki_writer import (
     LOG_PLACEHOLDER,
     read_log_entries,
     rewrite_log_entry,
@@ -32,7 +31,7 @@ DAY = "2026-09-18"
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T", *args],
-        check=True, capture_output=True, text=True, env=os.environ,
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=os.environ,
     )
 
 
@@ -55,14 +54,13 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _run(repo: Path) -> dict:
-    return build_run_context(repo_root=repo, run_date=DAY, non_interactive=True)
+    return build_and_publish_run(repo_root=repo, run_date=DAY, non_interactive=True)
 
 
 def _stage_finalize(assess_dir: Path, run_id: str) -> None:
     (assess_dir / ".cache").mkdir(exist_ok=True)
     (assess_dir / ".cache" / "finalize-input.json").write_text(json.dumps({
-        "run_id": run_id, "score": 4.0, "denominator": 8,
-        "maturity_label": maturity_band(4.0, 8),
+        "run_id": run_id,
         "top_action": "fixture action", "hotspot_actions": {},
     }), encoding="utf-8")
 
@@ -189,7 +187,7 @@ def test_drop_entry_clears_earlier_same_date_placeholder_refusal(repo: Path) -> 
     script = Path(__file__).resolve().parents[1] / "scripts" / "assess_finalize.py"
     done = subprocess.run(
         [sys.executable, str(script), str(repo), "--drop-entry", first["run_id"]],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     assert done.returncode == 0, done.stderr
     log = (assess_dir / "log.md").read_text(encoding="utf-8")
@@ -205,7 +203,7 @@ def test_drop_entry_clears_earlier_same_date_placeholder_refusal(repo: Path) -> 
     # A finalized entry is history: --drop-entry refuses it.
     refused = subprocess.run(
         [sys.executable, str(script), str(repo), "--drop-entry", second["run_id"]],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     assert refused.returncode == 1
     assert "finalized" in refused.stderr
@@ -235,9 +233,9 @@ def test_core_replaces_superseded_same_day_entry_without_git(tmp_path: Path) -> 
     root = tmp_path / "plain"
     (root / "src").mkdir(parents=True)
     (root / "src" / "hot.py").write_text("def hot(a):\n    return a\n", encoding="utf-8")
-    first = build_run_context(repo_root=root, run_date=DAY, non_interactive=True)
+    first = build_and_publish_run(repo_root=root, run_date=DAY, non_interactive=True)
     assert first["measured_commit"]["available"] is False
-    second = build_run_context(repo_root=root, run_date=DAY, non_interactive=True)
+    second = build_and_publish_run(repo_root=root, run_date=DAY, non_interactive=True)
     assess_dir = root / ".assess"
     assert _day_headings(assess_dir) == 1
     assert second["run_id"] in (assess_dir / "log.md").read_text(encoding="utf-8")
@@ -283,12 +281,11 @@ def test_earlier_same_date_placeholder_without_run_id_does_not_block_finalize(re
     """An unstamped earlier entry cannot be dropped by id; refusing on it would
     leave finalize with no way out, so it stays as history and finalize fills
     this run's entry."""
-    from lib.wiki_writer import LogEntry, append_log_entry
+    from lib.report.wiki_writer import LogEntry, append_log_entry
 
     assess_dir = repo / ".assess"
     append_log_entry(assess_dir, LogEntry(
-        run_date=DAY, files_scored=1, readiness_score=0.0,
-        maturity_label=LOG_PLACEHOLDER, instructions_grade=None,
+        run_date=DAY, files_scored=1, readiness=LOG_PLACEHOLDER, instructions_grade=None,
         graduated_count=0, regressed_count=0, new_count=0, persistent_count=0,
         top_action="Deterministic ranker not yet wired (LLM picks Top 3)",
     ))

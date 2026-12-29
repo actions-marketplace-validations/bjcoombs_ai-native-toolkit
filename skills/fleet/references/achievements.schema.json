@@ -1,0 +1,477 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bjcoombs/ai-native-toolkit/skills/fleet/references/achievements.schema.json",
+  "title": "fleet achievements",
+  "description": "achievements.json written by skills/fleet/scripts/fleet.py: what each unit and repository earned over the comparable runs in the history (level-ups, firsts, streaks, Step targets hit), each with its evidence and a credit line, plus each one's nearest level-up and each Step target's progress (lowest Step, missing gates), and the Recount of a maturity-model change. Generated from lib/fleet/fleet_achievements.py by lib/fleet/fleet_achievements_schema.py.",
+  "type": "object",
+  "properties": {
+    "achievements_version": {
+      "const": 6
+    },
+    "fleet_data_version": {
+      "const": 6
+    },
+    "run": {
+      "type": "string"
+    },
+    "levels_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "achievements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "level_up",
+              "first",
+              "target_hit",
+              "streak"
+            ]
+          },
+          "view": {
+            "enum": [
+              "ownership",
+              "system",
+              "repo"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unit_kind": {
+            "enum": [
+              "org",
+              "division",
+              "department",
+              "team",
+              "system",
+              "repo"
+            ]
+          },
+          "run": {
+            "type": "string"
+          },
+          "previous_run": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "object",
+            "properties": {
+              "row": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_level": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "to_level": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "level": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "from_step": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "to_step": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "target_step": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "runs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "moves": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "repo": {
+                      "type": "string"
+                    },
+                    "row": {
+                      "type": "string"
+                    },
+                    "from_level": {
+                      "type": "integer"
+                    },
+                    "to_level": {
+                      "type": "integer"
+                    },
+                    "criterion": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "criterion",
+                    "from_level",
+                    "repo",
+                    "row",
+                    "to_level"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "from_level",
+              "from_step",
+              "level",
+              "moves",
+              "row",
+              "runs",
+              "target_step",
+              "to_level",
+              "to_step"
+            ],
+            "additionalProperties": false
+          },
+          "credit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credit",
+          "evidence",
+          "kind",
+          "previous_run",
+          "run",
+          "unit",
+          "unit_kind",
+          "view"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "nearest_level_ups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "const": "nearest_level_up"
+          },
+          "view": {
+            "enum": [
+              "ownership",
+              "system",
+              "repo"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unit_kind": {
+            "enum": [
+              "org",
+              "division",
+              "department",
+              "team",
+              "system",
+              "repo"
+            ]
+          },
+          "row": {
+            "type": "string"
+          },
+          "level": {
+            "type": "integer"
+          },
+          "top_level": {
+            "type": "integer"
+          },
+          "signal": {
+            "type": "string"
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "needed": {
+            "type": "integer"
+          },
+          "change": {
+            "type": "string"
+          },
+          "done_when": {
+            "type": "string"
+          },
+          "credit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "change",
+          "credit",
+          "done_when",
+          "kind",
+          "level",
+          "needed",
+          "repos",
+          "row",
+          "signal",
+          "top_level",
+          "unit",
+          "unit_kind",
+          "view"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "enum": [
+              "ownership",
+              "system",
+              "repo"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer"
+          },
+          "lowest_step": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "measured": {
+            "type": "integer"
+          },
+          "repos": {
+            "type": "integer"
+          },
+          "distance": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "held": {
+            "type": "integer"
+          },
+          "missing_gates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "gate": {
+                  "type": "string"
+                },
+                "row": {
+                  "type": "string"
+                },
+                "level": {
+                  "type": "integer"
+                },
+                "held": {
+                  "type": "integer"
+                },
+                "not_measured": {
+                  "type": "integer"
+                },
+                "excluded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "excluded",
+                "gate",
+                "held",
+                "level",
+                "not_measured",
+                "row"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "distance",
+          "held",
+          "lowest_step",
+          "measured",
+          "missing_gates",
+          "repos",
+          "step",
+          "unit",
+          "view"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "recount": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "from_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "to_version": {
+              "type": "string"
+            },
+            "run": {
+              "type": "string"
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "repo": {
+                    "type": "string"
+                  },
+                  "row": {
+                    "type": "string"
+                  },
+                  "from_status": {
+                    "type": "string"
+                  },
+                  "from_level": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "to_status": {
+                    "type": "string"
+                  },
+                  "to_level": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "direction": {
+                    "enum": [
+                      "down",
+                      "up",
+                      "now_measured",
+                      "not_measured"
+                    ]
+                  },
+                  "attributed_to": {
+                    "const": "rules"
+                  },
+                  "cause": {
+                    "type": "string"
+                  },
+                  "signal": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "attributed_to",
+                  "cause",
+                  "direction",
+                  "from_level",
+                  "from_status",
+                  "repo",
+                  "row",
+                  "signal",
+                  "text",
+                  "to_level",
+                  "to_status"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "from_version",
+            "lines",
+            "run",
+            "to_version"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rescored_runs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "achievements",
+    "achievements_version",
+    "fleet_data_version",
+    "levels_version",
+    "nearest_level_ups",
+    "note",
+    "recount",
+    "rescored_runs",
+    "run",
+    "runs",
+    "targets"
+  ],
+  "additionalProperties": false
+}

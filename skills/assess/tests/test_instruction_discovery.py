@@ -1,6 +1,7 @@
-"""Tests for lib/instruction_discovery.py (issue #511): nested and path-scoped
+"""Tests for lib/instructions/instruction_discovery.py (issue #511): nested and path-scoped
 instruction files are discovered, graded with their scope, measured into the
-always-loaded budget, and checked for the four scope-integrity defects."""
+always-loaded budget, and checked for the four scope-integrity defects and
+the informational mirror (issue #589)."""
 from __future__ import annotations
 
 import os
@@ -10,9 +11,9 @@ from typing import Any
 
 import pytest
 
-import lib.instruction_discovery as discovery
-from lib.git_churn import tracked_files
-from lib.instruction_files import nested_instruction_surface
+import lib.instructions.instruction_discovery as discovery
+from lib.history.git_churn import tracked_files
+from lib.instructions.instruction_files import nested_instruction_surface
 
 ROOT_AGENTS = "\n".join(f"- Always run check number {i} before pushing." for i in range(8))
 
@@ -135,6 +136,7 @@ def test_config_excludes_apply(monorepo: Path) -> None:
     assert not any(p.endswith("AGENTS.md") for p in paths)
 
 
+@pytest.mark.needs_symlink
 def test_identical_or_imported_or_symlinked_agents_not_shadowed(git_repo: Any) -> None:
     repo, commit = git_repo
     _write(repo, "same/CLAUDE.md", ROOT_AGENTS)
@@ -146,6 +148,160 @@ def test_identical_or_imported_or_symlinked_agents_not_shadowed(git_repo: Any) -
     commit("aliases")
     block = _block(repo)
     assert [f for f in block["findings"] if f["kind"] == "claude_shadows_agents"] == []
+    # A byte-identical copy is a hand-kept mirror; a symlink or an import is not.
+    assert [(f["kind"], f["path"], f["parent"]) for f in block["findings"]] == [
+        ("mirrored_instruction_files", "same/CLAUDE.md", "same/AGENTS.md")]
+
+
+def _mirror(title: str, comment: str, body: str) -> str:
+    """The shape of a documented mirror: H1, blank, multi-line comment, body."""
+    return f"# {title}\n\n<!--\n  {comment}\n  Keep both files identical below the H1.\n-->\n\n{body}\n"
+
+
+MIRROR_BODY = "## Required reading\n\n" + ROOT_AGENTS + "\n\n## Build\nRun `make check`.\n"
+
+
+def test_mirror_differing_only_in_header_is_informational(git_repo: Any) -> None:
+    repo, commit = git_repo
+    _write(repo, "CLAUDE.md", _mirror("Project notes", "Read by Claude Code.", MIRROR_BODY))
+    _write(repo, "AGENTS.md", _mirror("AGENTS.md", "Read by agents.md tools.", MIRROR_BODY))
+    commit("documented mirror")
+    findings = _block(repo)["findings"]
+    assert [(f["kind"], f["path"], f["parent"]) for f in findings] == [
+        ("mirrored_instruction_files", "CLAUDE.md", "AGENTS.md")]
+    assert "diff_lines" not in findings[0]
+    assert "drift" not in findings[0]["detail"]
+    assert "header comments differ" in findings[0]["detail"]
+
+
+def test_mirror_with_one_changed_body_line_still_shadows_with_count(git_repo: Any) -> None:
+    repo, commit = git_repo
+    changed = MIRROR_BODY.replace("Run `make check`.", "Run `make test`.")
+    _write(repo, "CLAUDE.md", _mirror("Project notes", "Read by Claude Code.", MIRROR_BODY))
+    _write(repo, "AGENTS.md", _mirror("AGENTS.md", "Read by agents.md tools.", changed))
+    commit("diverged mirror")
+    findings = _block(repo)["findings"]
+    assert [(f["kind"], f["path"]) for f in findings] == [("claude_shadows_agents", "CLAUDE.md")]
+    assert findings[0]["diff_lines"] == 1
+    assert "1 line(s)" in findings[0]["detail"]
+
+
+def test_mirror_lines_strips_only_the_leading_header() -> None:
+    body = "## A\n# Not a title\n<!-- inline -->\ntext"
+    assert discovery.mirror_lines("<!-- c -->\n# T\n\n<!-- d\n e -->\n" + body) == [
+        "## A", "# Not a title", "<!-- inline -->", "text"]
+    # An unterminated comment is body, not a header that swallows the file.
+    assert discovery.mirror_lines("# T\n<!-- open\nrule one") == ["<!-- open", "rule one"]
+    # Whitespace collapses and blank lines go, so reflowed spacing still matches.
+    assert discovery.mirror_lines("a   b\n\n\n  c ") == ["a b", "c"]
+
+
+def test_text_after_a_closing_comment_is_body() -> None:
+    assert discovery.mirror_lines("# T\n<!-- sync -->Always run make check.\nrest") == [
+        "Always run make check.", "rest"]
+    assert discovery.mirror_lines("<!--\nnote\n--> keep this\nrest") == ["keep this", "rest"]
+    # A tail that opens another comment is still header.
+    assert discovery.mirror_lines("<!-- a --><!-- b -->\nrest") == ["rest"]
+    # A tail ends the header, so an H1 after `-->` is body too (issue #632).
+    assert discovery.mirror_lines("<!-- a --> # Title\nbody") == ["# Title", "body"]
+    # `<!-->` never closes the comment it opens, so it is body, not a crash.
+    assert discovery.mirror_lines("<!-->\nrest") == ["<!-->", "rest"]
+
+
+def test_differing_text_after_comment_close_is_not_a_mirror(git_repo: Any) -> None:
+    repo, commit = git_repo
+    _write(repo, "CLAUDE.md", "# C\n<!-- sync -->Run make check.\n" + MIRROR_BODY)
+    _write(repo, "AGENTS.md", "# A\n<!-- sync -->Run make test.\n" + MIRROR_BODY)
+    commit("tail differs")
+    findings = _block(repo)["findings"]
+    assert [(f["kind"], f.get("diff_lines")) for f in findings] == [("claude_shadows_agents", 1)]
+
+
+def test_extra_instruction_in_one_files_leading_comment_is_not_a_mirror(git_repo: Any) -> None:
+    # Agents read raw markdown, so a comment only one file carries is an instruction
+    # the other tool never sees (issue #632).
+    repo, commit = git_repo
+    _write(repo, "CLAUDE.md", "<!-- Agents: always run make check -->\n"
+           + _mirror("Project notes", "Read by Claude Code.", MIRROR_BODY))
+    _write(repo, "AGENTS.md", _mirror("AGENTS.md", "Read by agents.md tools.", MIRROR_BODY))
+    commit("hidden instruction")
+    findings = _block(repo)["findings"]
+    assert [(f["kind"], f.get("diff_lines")) for f in findings] == [("claude_shadows_agents", 1)]
+
+
+def test_comment_in_only_one_file_is_compared(git_repo: Any) -> None:
+    repo, commit = git_repo
+    _write(repo, "CLAUDE.md", "# C\n<!-- Always run make check. -->\n" + MIRROR_BODY)
+    _write(repo, "AGENTS.md", "# A\n" + MIRROR_BODY)
+    commit("comment on one side")
+    assert [f["kind"] for f in _block(repo)["findings"]] == ["claude_shadows_agents"]
+
+
+def test_shared_header_comment_mirror_says_same_instructions(git_repo: Any) -> None:
+    repo, commit = git_repo
+    _write(repo, "CLAUDE.md", "# C\n<!-- Keep in sync. -->\n" + MIRROR_BODY)
+    _write(repo, "AGENTS.md", "# A\n<!--   Keep in sync. -->\n" + MIRROR_BODY)
+    commit("identical comments")
+    findings = _block(repo)["findings"]
+    assert [f["kind"] for f in findings] == ["mirrored_instruction_files"]
+    assert "both tools read the same instructions" in findings[0]["detail"]
+
+
+def test_mirror_pair_strips_shared_and_paired_comments_only() -> None:
+    a = "<!-- shared -->\n<!-- note a -->\nbody"
+    b = "<!-- note b -->\n<!-- shared -->\n<!-- extra -->\nbody"
+    assert discovery.mirror_pair(a, b) == (["body"], ["<!-- extra -->", "body"], True)
+    assert discovery.mirror_pair("<!-- s -->\nx", "<!-- s -->\nx") == (["x"], ["x"], False)
+
+
+def test_only_one_differing_note_per_side_is_paired_away() -> None:
+    # Three unshared comments a side: one note pairs off, the other two are compared.
+    a = "<!-- note a -->\n<!-- Run make check. -->\n<!-- Use uv. -->\nbody"
+    b = "<!-- note b -->\n<!-- Run make test. -->\n<!-- Use pip. -->\nbody"
+    c_lines, a_lines, differ = discovery.mirror_pair(a, b)
+    assert differ
+    assert c_lines == ["<!-- Run make check. -->", "<!-- Use uv. -->", "body"]
+    assert a_lines == ["<!-- Run make test. -->", "<!-- Use pip. -->", "body"]
+
+
+def test_three_differing_comments_a_side_is_not_a_mirror(git_repo: Any) -> None:
+    repo, commit = git_repo
+    head = "<!-- note {} -->\n<!-- Run make {}. -->\n<!-- Use {}. -->\n"
+    _write(repo, "CLAUDE.md", "# C\n" + head.format("c", "check", "uv") + MIRROR_BODY)
+    _write(repo, "AGENTS.md", "# A\n" + head.format("a", "test", "pip") + MIRROR_BODY)
+    commit("three comments a side")
+    findings = _block(repo)["findings"]
+    assert [(f["kind"], f.get("diff_lines")) for f in findings] == [("claude_shadows_agents", 2)]
+    assert "header comments only one file carries included" in findings[0]["detail"]
+
+
+def test_findings_cap_truncates_mirrors_before_defects(
+    git_repo: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, commit = git_repo
+    monkeypatch.setattr(discovery, "MAX_FINDINGS", 3)
+    for n in range(3):
+        _write(repo, f".cursor/rules/stray{n}.md", "stray")
+    _write(repo, "CLAUDE.md", ROOT_AGENTS)
+    _write(repo, "AGENTS.md", ROOT_AGENTS)
+    commit("defects plus a mirror")
+    block = _block(repo)
+    assert block["findings_total"] == 4
+    assert [f["kind"] for f in block["findings"]] == ["ignored_cursor_md"] * 3
+
+
+def test_diff_line_count() -> None:
+    assert discovery.diff_line_count(["a", "b", "c"], ["a", "b", "c"]) == 0
+    assert discovery.diff_line_count(["a", "b", "c"], ["a", "x", "c"]) == 1
+    assert discovery.diff_line_count(["a", "b"], ["a", "b", "c", "d"]) == 2
+
+
+def test_empty_pair_reports_nothing(git_repo: Any) -> None:
+    repo, commit = git_repo
+    _write(repo, "pkg/CLAUDE.md", "# Title only\n")
+    _write(repo, "pkg/AGENTS.md", "")
+    commit("empty pair")
+    assert _block(repo)["findings"] == []
 
 
 def test_root_shadowing_reported(git_repo: Any) -> None:
@@ -155,6 +311,7 @@ def test_root_shadowing_reported(git_repo: Any) -> None:
     commit("root pair")
     findings = _block(repo)["findings"]
     assert [(f["kind"], f["path"]) for f in findings] == [("claude_shadows_agents", "CLAUDE.md")]
+    assert findings[0]["diff_lines"] == 1
 
 
 def test_agents_only_root_feeds_claude_budget_and_override_wins_for_codex(git_repo: Any) -> None:
@@ -247,14 +404,14 @@ def test_non_git_tree_uses_filesystem(tmp_path: Path) -> None:
 
 
 def test_run_context_carries_block(git_repo: Any) -> None:
-    from assess_core import build_run_context
+    from assess_core import build_and_publish_run
     from assess_core_helpers import _seed_assess
 
     repo, commit = git_repo
     _seed_assess(repo)
     _monorepo(repo)
     commit("monorepo")
-    ctx = build_run_context(repo_root=repo, run_date="2026-10-09")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-10-09")
     block = ctx["nested_instructions"]
     assert block["available"] is True
     assert block["budget"]["claude_code"]["files"][0] == "CLAUDE.md"
@@ -269,6 +426,7 @@ def test_empty_override_falls_back_to_agents_md(git_repo: Any) -> None:
     assert _block(repo)["budget"]["codex"]["files"] == ["AGENTS.md"]
 
 
+@pytest.mark.needs_symlink
 def test_glob_matching_symlink_or_untracked_tree_is_not_dead(git_repo: Any) -> None:
     repo, commit = git_repo
     _write(repo, "real/target.py", "x = 1\n")

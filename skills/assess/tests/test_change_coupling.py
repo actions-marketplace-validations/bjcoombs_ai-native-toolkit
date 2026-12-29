@@ -9,7 +9,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from lib.change_coupling import (
+from lib.history.change_coupling import (
     RenameMap,
     authorship_analysis,
     build_rename_map,
@@ -24,7 +24,7 @@ from lib.change_coupling import (
 def _git(repo: Path, *args: str, env: dict | None = None) -> None:
     full_env = {**os.environ, **(env or {})}
     subprocess.run(["git", "-C", str(repo), *args],
-                   check=True, capture_output=True, text=True, env=full_env)
+                   check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=full_env)
 
 
 def _write(repo: Path, rel: str, text: str) -> None:
@@ -386,7 +386,7 @@ def test_rename_map_skips_path_reused_at_head(tmp_path: Path) -> None:
 def test_rename_map_incomplete_when_git_log_times_out(tmp_path: Path, monkeypatch) -> None:
     """A git timeout yields an empty, incomplete map rather than an empty map
     that reads as "nothing was renamed"."""
-    import lib.change_coupling as cc
+    import lib.history.change_coupling as cc
 
     repo = _init_repo(tmp_path)
     _commit(repo, {"a.py": "v = 1\n"})
@@ -412,7 +412,11 @@ def test_rename_map_resolves_chain_through_reused_intermediate(tmp_path: Path) -
     _commit(repo, {}, "b -> c")
     _commit(repo, {"b.py": "fresh = 1\n"}, "fresh b")
 
-    assert build_rename_map(repo) == RenameMap({"a.py": "c.py"}, complete=True)
+    rename_map = build_rename_map(repo)
+    assert rename_map == RenameMap({"a.py": "c.py"}, complete=True)
+    # Each rename keeps its author time for doc staleness (#822), oldest first.
+    assert [(old, new) for _, old, new in rename_map.events] == [("a.py", "b.py"), ("b.py", "c.py")]
+    assert all(epoch > 0 for epoch, _, _ in rename_map.events)
 
 
 def test_rename_map_keeps_non_ascii_paths_literal(tmp_path: Path) -> None:
@@ -485,7 +489,7 @@ def _sibling_rename_merge(repo: Path, into: str, other: str) -> None:
     _commit(repo, {}, "b -> c")
     _git(repo, "checkout", "-q", into)
     subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-edit", other],
-                   capture_output=True, text=True)
+                   capture_output=True, text=True, encoding="utf-8", errors="surrogateescape")
     for leftover in ("a.py",):
         if (repo / leftover).exists():
             (repo / leftover).unlink()

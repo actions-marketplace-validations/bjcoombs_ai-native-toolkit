@@ -17,7 +17,7 @@ The result did not survive a change of window. With a 24-month window, vite's to
 ## Method
 
 - **Baseline score.** The production code at commit `5c9befd` of this repository: `collect` (lizard 1.23.0, with scc where installed), `est_tokens_by_path` and `_enrich_row` from `complexity-treemap.py`, run over every scored file rather than only the ten the stats sidecar keeps.
-- **Breadth.** For each file, the median number of *other* files changed in the commits that touched it inside the churn window. Commits come from `parse_commit_file_sets` in `skills/assess/scripts/lib/change_coupling.py`, the same parse the `hidden_coupling` finding uses. Commits of more than 50 files (`MAX_COMMIT_FILES_FOR_COUPLING`, the coupling analysis's bulk cut) are left out of the median. A file with no qualifying commit has breadth 0.
+- **Breadth.** For each file, the median number of *other* files changed in the commits that touched it inside the churn window. Commits come from `parse_commit_file_sets` in `skills/assess/scripts/lib/history/change_coupling.py`, the same parse the `hidden_coupling` finding uses. Commits of more than 50 files (`MAX_COMMIT_FILES_FOR_COUPLING`, the coupling analysis's bulk cut) are left out of the median. A file with no qualifying commit has breadth 0.
 - **New score.** The baseline score times `sqrt(1 + breadth)`. Nothing else differs between the two rankings.
 - **Rank agreement.** Spearman's rho and Kendall's tau-b between the two scores, over all scored files and over the baseline top 50.
 - **Window sensitivity.** The 12-month run is the one `/assess` would make. The same comparison was rerun with the churn count and the breadth both taken over 6 and 24 months.
@@ -50,7 +50,7 @@ Breadth medians are over files with at least one commit in the window.
 | vite | 12 months | 1246 | 5 | 0.990 | 0.721 | 8 of 10 | `config.ts`, `plugins/css.ts`, `utils.ts` | `plugins/css.ts`, `config.ts`, `build.ts` | yes | 2.7% |
 | vite | 24 months | 2712 | 8 | 0.985 | 0.727 | 9 of 10 | `config.ts`, `plugins/css.ts`, `build.ts` | `plugins/css.ts`, `config.ts`, `build.ts` | no (order only) | 5.6% |
 
-This repository's rows are identical because every scored file's recorded history starts inside the last six months. The `/assess` code moved to its current paths on 2026-05-21, and neither the churn count nor the breadth follows renames. So its one swap is a single observation, not three.
+This repository's rows are identical because every scored file's recorded history starts inside the last six months. The `/assess` code moved to its current paths on 2026-05-21, and the breadth does not follow renames (the churn count does, since issue #425). So its one swap is a single observation, not three.
 
 In vite's 6-month window, `packages/create-vite/src/index.ts` rises from 13 to 4 on a breadth of 19, taken from the weekly "update all non-major dependencies" PRs. That entrant is not defensible: dependency bumps touch many files without making the file harder to change.
 
@@ -117,7 +117,7 @@ Enter the top 10: `packages/vite/src/node/plugins/importAnalysisBuild.ts` at 9 (
 
 - Three repositories and one commit each. The data show how much the term reorders the list. They cannot show whether either order better predicts agent failure: no dataset links these files to agent outcomes.
 - Breadth counts every file in the commit, including documentation, lockfiles and version bumps. In a repository that squash-merges PRs, it measures PR size, which follows house rules as well as code coupling.
-- Renames are not followed, the same as the churn count, which is why this repository gives one observation instead of three windows.
+- Renames are not followed (the churn count follows them since issue #425), which is why this repository gives one observation instead of three windows.
 
 ## Reopening the question
 

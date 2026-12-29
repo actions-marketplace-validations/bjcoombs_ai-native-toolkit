@@ -30,6 +30,7 @@ def _build(skill_name: str, tmp_path: Path) -> zipfile.ZipFile:
         replacements=cfg["replacements"],
         exclude_dirs=frozenset(cfg["exclude_dirs"]),
         bundle_files=bundle_files,
+        generated_files=cfg.get("generated_files"),
     )
     assert not issues, "Build produced issues:\n" + "\n".join(issues)
     assert out_zip.exists(), "ZIP not created despite no issues reported"
@@ -53,6 +54,14 @@ class TestAssessBuild:
 
     def test_skill_md_present(self, assess_zip):
         assert "assess/SKILL.md" in assess_zip.namelist()
+
+    def test_version_notes_not_shipped(self, assess_zip):
+        # skills/assess/changes/ is release tooling input (#1011), not skill content.
+        assert not any(n.startswith("assess/changes/") for n in assess_zip.namelist())
+
+    def test_plain_language_rules_present(self, assess_zip):
+        # lib/plain_language.py reads the copy beside the skill first (#1735).
+        assert "assess/references/plain-language-rules.yaml" in assess_zip.namelist()
 
     def test_scripts_present(self, assess_zip):
         names = assess_zip.namelist()
@@ -218,6 +227,10 @@ class TestDeslopBuild:
     def test_reference_checklist_present(self, deslop_zip):
         assert "deslop/references/full-checklist.md" in deslop_zip.namelist()
 
+    def test_plain_language_rules_present(self, deslop_zip):
+        # /deslop --plain reads the rules file from the skill's own references (#1734).
+        assert "deslop/references/plain-language-rules.yaml" in deslop_zip.namelist()
+
     def test_frontmatter_name_correct(self, deslop_zip):
         skill_md = deslop_zip.read("deslop/SKILL.md").decode("utf-8")
         assert "name: deslop" in skill_md
@@ -363,3 +376,15 @@ class TestSemanticCompressBuild:
         zf1 = _build("semantic-compress", tmp_path / "run1")
         zf2 = _build("semantic-compress", tmp_path / "run2")
         assert Path(zf1.filename).read_bytes() == Path(zf2.filename).read_bytes()
+
+
+def test_only_the_assess_zip_carries_the_version_file(tmp_path):
+    """The standalone /assess copy has no plugin.json, so its build writes the version (#1166)."""
+    import json
+
+    from standalone_skill_config import SKILLS, VERSION
+
+    for name, cfg in SKILLS.items():
+        assert ("generated_files" in cfg) == (name == "assess"), name
+    zf = _build("assess", tmp_path)
+    assert json.loads(zf.read("assess/plugin-version.json")) == {"version": VERSION}

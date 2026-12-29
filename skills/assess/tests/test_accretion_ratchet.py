@@ -21,8 +21,8 @@ import os
 import subprocess
 from pathlib import Path
 
-import lib.accretion_ratchet as ar
-from lib.accretion_ratchet import (
+import lib.keyhole.accretion_ratchet as ar
+from lib.keyhole.accretion_ratchet import (
     DELETION_FRACTION_THRESHOLD,
     MIN_COMMITS_FOR_ACCRETION,
     AccretionFile,
@@ -44,7 +44,7 @@ _DAY = 86_400
 def _git(repo: Path, *args: str, env: dict | None = None) -> None:
     full_env = {**os.environ, **(env or {})}
     subprocess.run(["git", "-C", str(repo), *args],
-                   check=True, capture_output=True, text=True, env=full_env)
+                   check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=full_env)
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -150,29 +150,27 @@ def test_deletion_fraction_discriminates_refactor_from_ratchet(tmp_path: Path) -
 
 # --- 2. Rename handling ------------------------------------------------------
 
-def test_rename_is_not_flagged_as_accretion(tmp_path: Path) -> None:
-    """A create -> rename -> add sequence is not a ratchet.
+def test_rename_keeps_history_under_the_current_name(tmp_path: Path) -> None:
+    """A create -> rename -> add sequence reads as one file's history.
 
-    With ``--no-renames`` (the scanner's mode) a rename reads as a full delete of
-    the old path plus a full add of the new path. The old path nets to zero (and
-    is filtered: net <= 0). The new path appears in only one commit (the rename
-    itself) and would need ``MIN_COMMITS_FOR_ACCRETION`` (3) touches to qualify;
-    the single later edit gives it two, still under the gate. So neither path is
-    flagged - the rename produces no false positive.
+    The history follows the rename: ``old_name.py``'s create commit folds into
+    ``new_name.py``, the rename credits no lines, and the later edit adds 50. The
+    current path then has three commits, +350 -0: append-only growth, flagged
+    under its current name only. The old path is never reported. Renames under
+    an unreadable map are in ``test_accretion_ratchet_renames.py``.
     """
     repo = _init_repo(tmp_path)
     clock = _Clock()
 
     _commit(repo, "old_name.py", _lines(300), clock, "create")
-    # Rename: git mv, content unchanged. Under --no-renames this is del old / add new.
+    # Rename: git mv, content unchanged. Detected as a rename crediting no lines.
     _git(repo, "mv", "old_name.py", "new_name.py")
     _git(repo, "commit", "-q", "-m", "rename", env=clock.env())
     # One later edit under the new name.
     _commit(repo, "new_name.py", _lines(300) + _lines(50, start=300), clock, "extend")
 
     flagged = _flagged_paths(repo)
-    assert "old_name.py" not in flagged
-    assert "new_name.py" not in flagged
+    assert flagged == ["new_name.py"]
 
 
 # --- 3. Degenerate history ---------------------------------------------------
@@ -259,8 +257,13 @@ def test_scan_output_is_byte_identical_across_runs(tmp_path: Path) -> None:
         # A churny file that should be excluded - keeps the sort non-trivial.
         _commit(repo, "c.py", _lines(50, start=i * 1000), clock)
 
-    first = json.dumps(scan_accretion_ratchet(repo).summary(), sort_keys=True)
-    second = json.dumps(scan_accretion_ratchet(repo).summary(), sort_keys=True)
+    first_scan = scan_accretion_ratchet(repo)
+    second_scan = scan_accretion_ratchet(repo)
+    # A degraded scan names its reason here rather than as an opaque JSON diff (#1686).
+    assert first_scan.available, first_scan.reason
+    assert second_scan.available, second_scan.reason
+    first = json.dumps(first_scan.summary(), sort_keys=True)
+    second = json.dumps(second_scan.summary(), sort_keys=True)
     assert first == second
     # And the flagged set is actually populated, so equality isn't vacuous.
     assert scan_accretion_ratchet(repo).files
@@ -510,17 +513,17 @@ def test_scan_degrades_when_accumulate_raises(tmp_path: Path, monkeypatch) -> No
     """An unexpected error inside the pipeline degrades to available=False.
 
     The pipeline is wrapped so the deterministic core never crashes its caller.
-    Forcing ``_accumulate_history`` to raise must surface as a degraded scan with
+    Forcing ``_read_history`` to raise must surface as a degraded scan with
     the exception type in the reason, not a propagated traceback.
     """
     repo = _init_repo(tmp_path)
     clock = _Clock()
     _commit(repo, "a.py", _lines(10), clock)
 
-    def boom(_repo_top: str) -> dict:
+    def boom(_repo_top: str, _renames: object = None) -> dict:
         raise RuntimeError("synthetic failure")
 
-    monkeypatch.setattr(ar, "_accumulate_history", boom)
+    monkeypatch.setattr(ar, "_read_history", boom)
     scan = scan_accretion_ratchet(repo)
     assert scan.available is False
     assert "RuntimeError" in scan.reason
@@ -624,16 +627,17 @@ def test_accumulate_history_skips_malformed_records(monkeypatch) -> None:
     a header with no SHA (one field -> skipped at the len check), a header whose
     timestamp is non-numeric (ValueError -> skipped), and one well-formed commit.
     Only the good commit's file survives, proving the two parse guards skip rather
-    than crash. ``\x1e`` opens each record; rows are ``added\tremoved\tpath``.
+    than crash. ``\x1e`` opens each record; rows are ``added\tremoved\tpath``
+    closed by NUL (``-z``), and a short row is skipped.
     """
     RS = "\x1e"
     payload = (
         f"{RS}1700000000\n"               # header missing the SHA -> len(header)!=2
-        "5\t0\torphan.py\n"
+        "5\t0\torphan.py\0\0"
         f"{RS}notanumber abc123\n"         # non-numeric author time -> ValueError
-        "9\t0\tbadtime.py\n"
+        "9\t0\tbadtime.py\0\0"
         f"{RS}1700100000 deadbeef\n"       # well-formed
-        "40\t2\tgood.py\n"
+        "40\t2\tgood.py\0short\0\0"
     )
 
     class _Result:
@@ -672,7 +676,7 @@ def test_cli_reports_offenders_and_writes_json(tmp_path: Path, capsys, monkeypat
     assert "accreting files:" in printed
     assert "grow.py" in printed
 
-    data = json.loads(out_json.read_text())
+    data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["available"] is True
     assert data["total_accreting"] >= 1
     assert any(f["path"] == "grow.py" for f in data["top_offenders"])
@@ -706,7 +710,7 @@ def test_accretion_skips_documentation_append_only_markdown(tmp_path: Path) -> N
         _commit(repo, "notes/PLAN.md", _lines(1000 * i), clock)
         _commit(repo, "src/big.py", _lines(100 * i, start=50000), clock)
 
-    assert (repo / "notes" / "PLAN.md").read_text().count("\n") == 3000
+    assert (repo / "notes" / "PLAN.md").read_text(encoding="utf-8").count("\n") == 3000
     flagged = _flagged_paths(repo)
     assert "notes/PLAN.md" not in flagged
     assert "src/big.py" in flagged

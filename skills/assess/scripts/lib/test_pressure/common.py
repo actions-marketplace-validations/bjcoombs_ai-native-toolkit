@@ -9,12 +9,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from lib.doc_graph import EXCLUDE_DIRS
+from lib.docs.doc_graph import EXCLUDE_DIRS
 
 # Per-heuristic cap so a pathological repo can't bloat the run-context block.
 MAX_FINDINGS = 50
 
 # Seconds; a mutation pass (every copy and run in it) is bounded or it degrades.
+# The default for ``[mutation] budget_seconds`` (``budget.load_mutation_budget``).
 MUTATION_TIMEOUT = 300
 
 _PY_TEST_RE = re.compile(r"(^test_.*\.py$|.*_test\.py$)")
@@ -60,6 +61,6 @@ def _is_test_file(path: Path) -> bool:
 
 def _rel(repo_root: Path, path: Path) -> str:
     try:
-        return str(path.relative_to(repo_root))
+        return path.relative_to(repo_root).as_posix()
     except ValueError:  # pragma: no cover
-        return str(path)
+        return path.as_posix()

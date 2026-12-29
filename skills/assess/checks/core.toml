@@ -1,0 +1,170 @@
+# The core check manifest (#789): every collector, signal, condition and finding the
+# toolkit ships, declared once. Contract: skills/assess/references/check-manifest.schema.json;
+# loader: skills/assess/scripts/lib/manifest/check_manifest.py. The finding tables, the coupling
+# thresholds, the counts-only rules (each collector's privacy table) and the per-block
+# reason descriptions of the published schemas are generated from it at import (#795).
+# Agreement with the scan registry, the headless tables, the typed roots and the default
+# maturity model: skills/assess/tests/test_check_manifest.py.
+#
+# The entries live in one fragment per collector, checks/core/<scan key>.toml (#982): the
+# collector entry plus the signals, conditions and findings it owns (a signal names its
+# collector, a condition reads one signal, a finding belongs to the collector of its first
+# input). The loader merges the fragments in the order below, which is the scan-table
+# order (lib/run/scan_registry.py SCANS), and an id declared in two fragments fails to load.
+# A new collector adds its fragment and one line here.
+
+manifest_version = 2
+owner = "core"
+fragments = [
+  "run_scope",
+  "scope",
+  "assess_dir",
+  "run_id",
+  "current",
+  "prior",
+  "excluded_as_generated",
+  "rename_map",
+  "diff",
+  "instruction_grading",
+  "instruction_files",
+  "first_flagged",
+  "excludes",
+  "history_window",
+  "fleet_config",
+  "reposync_root",
+  "measured_commit",
+  "superseded",
+  "unfinalized",
+  "promissory",
+  "accretion_scan",
+  "accretion_by_file",
+  "hot_test_index",
+  "run_header",
+  "scan_plan_stamp",
+  "working_notes",
+  "doc_graph",
+  "doc_staleness",
+  "stale_hubs",
+  "churn_degenerate",
+  "doc_join",
+  "untracked_instruction_files",
+  "broken_instruction_refs",
+  "sensitive_instruction_content",
+  "archetype",
+  "ancestor_instruction_files",
+  "skills",
+  "instruction_file_size",
+  "liveness",
+  "liveness_blocks",
+  "structure_scan",
+  "coverage_data",
+  "coverage_report",
+  "test_pressure_scan",
+  "test_pressure",
+  "mutation_not_run_cap",
+  "test_focus",
+  "promissory_markers",
+  "agent_ops",
+  "config_drift",
+  "merged_sample",
+  "gitlab_note_facts",
+  "review_rules",
+  "review_reality",
+  "delivery",
+  "merged_census",
+  "commit_reconciliation",
+  "change_census",
+  "backlog_outcomes",
+  "gate_cost_estimate",
+  "coverage_gate",
+  "accretion_ratchet",
+  "keyhole",
+  "keyhole_blocks",
+  "exclusion_disclosures",
+  "excluded_generated",
+  "structure_drift_block",
+  "plugin_version",
+  "decline",
+  "owner_exclusions",
+  "units",
+  "offers_block",
+  "uninstall_instructions_path",
+  "anomalies",
+  "instruction_claims",
+  "claude_config",
+  "nested_instructions",
+  "agent_harness",
+  "agent_environment",
+  "shared_tooling",
+  "gitlab_merged_ci",
+  "review_automation",
+  "review_evidence",
+  "external_ci",
+  "gitlab_include_renames",
+  "ci_checks",
+  "agent_building",
+  "layer_grades",
+  "instruction_placement",
+  "skill_disclosure",
+  "instruction_map",
+  "skill_script_tests",
+  "skill_personal_data",
+  "skill_library",
+  "instruction_contradictions",
+  "ci_model_jobs",
+  "ci_hazards",
+  "repo_guards",
+  "behaviour_pins",
+  "ai_governance",
+  "api_compat",
+  "org_security_policy",
+  "github_secret_scanning",
+  "deploy_controls",
+  "change_controls",
+  "contributor_files",
+  "secrets_guard",
+  "backlog_ready",
+  "tracker_evidence",
+  "gap_actions",
+  "agent_consistency",
+  "ai_usage",
+  "agent_outcome",
+  "concurrency",
+  "doc_claims",
+  "guardrails",
+  "pack_checks",
+  "level",
+  "blocker_actions",
+  "since_last_run",
+  "unit_readings",
+  "unit_levels",
+  "unit_rollup",
+  "headline",
+]
+
+# The why of each truth tag (lib/scoring/levels_fields.py TRUTH_TAGS, #939): one table per tag,
+# which the catalog opens each tag section with.
+
+[tags.behaviour]
+why = "That the code's behaviour is checked by something that runs on every change, not taken on trust."
+
+[tags.contracts]
+why = "That generated output and its source agree, so an agent editing one does not quietly break the other."
+
+[tags.docs]
+why = "That what an agent reads about the code is still true of the code."
+
+[tags.structure]
+why = "That the code is shaped so an agent can work on one part without holding the whole repository in mind."
+
+[tags.agent_context]
+why = "That an agent starts each task knowing how this repository works and how to check its own change."
+
+[tags.agent_runtime]
+why = "That an agent can see the system it changes run, and confirm a change there, not only in the code."
+
+[tags.governance]
+why = "That people stay in the loop on what agents change, and that what agents may do is agreed and visible."
+
+[tags.supply_chain]
+why = "That an agent builds and tests against the same dependency versions as CI and everyone else."

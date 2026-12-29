@@ -1,4 +1,4 @@
-"""Tests for lib/config_drift.py and the shared gh helper lib/gh_cli.py.
+"""Tests for lib/hosting/config_drift.py and the shared gh helper lib/hosting/gh_cli.py.
 
 GitHub is faked with a `gh` shell script placed first on PATH: it logs every
 call and answers from JSON files in a directory, so the tests exercise the real
@@ -15,10 +15,12 @@ from pathlib import Path
 
 import pytest
 
+from assess_test_support import skip_without_posix_shell
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from lib.config_drift import diff_values, find_snapshots, scan_config_drift  # noqa: E402
-from lib.gh_cli import (  # noqa: E402
+from lib.hosting.config_drift import diff_values, find_snapshots, scan_config_drift
+from lib.hosting.gh_cli import (
     GhUnavailable,
     gh_json,
     open_github,
@@ -34,6 +36,7 @@ case "$1:$*" in
   api:*rulesets/[0-9]*) serve ruleset.json ;;
   api:*rulesets*) serve rulesets.json ;;
   api:*/protection*) serve protection.json ;;
+  api:*/branches/*) serve branch.json ;;
 esac
 cat "$FAKE_GH/fail" >&2
 exit 1
@@ -76,9 +79,10 @@ def _git(repo: Path, *args: str) -> None:
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A git repo with a github.com origin and a fake gh first on PATH."""
+    skip_without_posix_shell()
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
-    (repo / "src" / "a.py").write_text("x = 1\n")
+    (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
 
@@ -86,10 +90,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     bindir.mkdir()
     ghdir.mkdir()
     gh = bindir / "gh"
-    gh.write_text(FAKE_GH)
+    gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
-    (ghdir / "log").write_text("")
-    (ghdir / "fail").write_text("gh: Not Found (HTTP 404)\n")
+    (ghdir / "log").write_text("", encoding="utf-8")
+    (ghdir / "fail").write_text("gh: Not Found (HTTP 404)\n", encoding="utf-8")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_GH", str(ghdir))
 
@@ -99,17 +103,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         def track(self, rel: str, doc: object) -> None:
             path = repo / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(doc))
+            path.write_text(json.dumps(doc), encoding="utf-8")
             _git(repo, "add", rel)
 
         def serve(self, name: str, doc: object) -> None:
-            (ghdir / name).write_text(json.dumps(doc))
+            (ghdir / name).write_text(json.dumps(doc), encoding="utf-8")
 
         def fail_with(self, line: str) -> None:
-            (ghdir / "fail").write_text(line + "\n")
+            (ghdir / "fail").write_text(line + "\n", encoding="utf-8")
 
         def calls(self) -> list[str]:
-            return (ghdir / "log").read_text().splitlines()
+            return (ghdir / "log").read_text(encoding="utf-8").splitlines()
 
     return World()
 
@@ -143,7 +147,7 @@ def test_no_remote_never_invokes_gh(world) -> None:
 
 
 def test_unauthenticated_gh_degrades(world) -> None:
-    (Path(os.environ["FAKE_GH"]) / "noauth").write_text("")
+    (Path(os.environ["FAKE_GH"]) / "noauth").write_text("", encoding="utf-8")
     with pytest.raises(GhUnavailable) as e:
         open_github(world.root)
     assert e.value.reason.startswith("not_authenticated")
@@ -279,6 +283,23 @@ def test_other_404_degrades_the_block(world) -> None:
     assert block["available"] is False and block["reason"].startswith("not_found")
 
 
+def test_hidden_protection_read_with_no_classic_protection_is_drift(world) -> None:
+    world.track(".github/branch-protection/main.json", _protection(True))
+    world.serve("branch.json", {"protected": True, "protection": {"enabled": False}})
+    block = scan_config_drift(world.root)  # default fail: "gh: Not Found (HTTP 404)"
+    assert block["entries"] == [{"file": ".github/branch-protection/main.json",
+                                 "key": "branch_protection", "tracked": "present",
+                                 "live": "absent"}]
+
+
+def test_hidden_protection_read_of_a_protected_branch_degrades_the_block(world) -> None:
+    world.track(".github/branch-protection/main.json", _protection(True))
+    world.serve("branch.json", {"protected": True, "protection": {"enabled": True}})
+    block = scan_config_drift(world.root)
+    assert block["available"] is False and block["reason"].startswith("not_found")
+    assert "/protection" in block["reason"]
+
+
 def test_missing_live_ruleset_is_drift(world) -> None:
     world.track(".github/rulesets/main.json", _ruleset(False))
     world.serve("rulesets.json", [])
@@ -336,7 +357,7 @@ def test_no_snapshots_is_clean_without_calling_gh(world) -> None:
 def test_untracked_snapshot_is_ignored(world) -> None:
     path = world.root / ".github" / "rulesets" / "main.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(_ruleset(False)))
+    path.write_text(json.dumps(_ruleset(False)), encoding="utf-8")
     assert find_snapshots(world.root) == []
 
 
@@ -359,7 +380,7 @@ def test_ruleset_list_excludes_inherited_rulesets(world) -> None:
 
 
 def test_json_without_a_snapshot_key_is_not_parsed(world, monkeypatch) -> None:
-    import lib.config_drift as cd
+    import lib.hosting.config_drift as cd
 
     world.track("data/big.json", {"items": list(range(100))})
     parsed: list[str] = []
@@ -383,7 +404,7 @@ def test_entries_rank_worst_first(world) -> None:
 
 
 def test_entries_are_capped_with_a_dropped_count(world) -> None:
-    from lib.config_drift import MAX_ENTRIES
+    from lib.hosting.config_drift import MAX_ENTRIES
     n = MAX_ENTRIES + 7
     tracked = _ruleset(False)
     tracked["rules"] = [{"type": f"rule-{i:02d}", "parameters": {"v": 1}} for i in range(n)]

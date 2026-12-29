@@ -12,6 +12,8 @@ dependencies = [
 # beyond the core deps, pinned by the committed uv.lock beside this file.
 # pyyaml: eight structural guards in tests/test_action_contract.py parse
 # action.yml / assess-gate.yml and pytest.skip without it.
+# jsonschema: tests/test_signals.py validates assess_signals.py output against
+# the published references/signals.schema.json.
 # This group never reaches Assess Gate consumers: every script the action runs
 # carries a PEP 723 inline block, so uv builds its environment from that block
 # and ignores this project, its groups and uv.lock.
@@ -19,9 +21,12 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "pytest-xdist>=3.6,<4",
     "pyyaml>=6.0",
+    "jsonschema>=4.18",
     "ruff>=0.6",
     "mypy>=1.10",
+    "lizard==1.23.0",
 ]
 
 [tool.pytest.ini_options]
@@ -38,7 +43,21 @@ norecursedirs = ["tests/fixtures"]
 # pytest-cov registers no_cover itself; declaring it here keeps a run without
 # pytest-cov (the plain local `uv run --with pytest pytest`) free of an
 # unknown-marker warning.
-markers = ["no_cover: run this test with coverage tracing paused (pytest-cov)"]
+markers = [
+    "no_cover: run this test with coverage tracing paused (pytest-cov)",
+    # tests/conftest.py skips these in a pytest-xdist worker; the serial
+    # `-p no:xdist -m cpu_budget --no-cov` pass runs them (#930).
+    "cpu_budget: asserts an absolute CPU-time budget, so it runs outside the xdist pool",
+    # Capability probe (#1650): tests/conftest.py skips these where os.symlink fails,
+    # on any platform, and fails the session when this repository's CI cannot make a link.
+    "needs_symlink: creates a symlink; skipped where this account cannot make one",
+    # Windows skip markers (#713); tests/conftest.py skips them on Windows.
+    "needs_posix_perms: relies on chmod/getuid permission semantics; skipped on Windows",
+    "needs_posix_shell: runs a #!/bin/sh stub or sh -c; skipped on Windows",
+    # Root probe (#1649): tests/conftest.py skips these outside the toolkit repository
+    # and fails the session when this repository's CI cannot find its root.
+    "toolkit_repo: reads the ai-native-toolkit repository itself; skipped in a vendored copy",
+]
 
 [tool.coverage.report]
 # Layer 6 floor: CI's --cov=scripts run fails below this line rate. Measured
@@ -58,7 +77,7 @@ extend-exclude = ["tests/fixtures"]
 [tool.ruff.lint]
 # Ruff's default rule set (E4/E7/E9 pycodestyle + F pyflakes) plus the mccabe
 # cyclomatic-complexity gate (C901). This is the Layer 3 "no linter" fix from
-# issue #77: a load-bearing complexity ratchet, not a style overhaul.
+# issue #77: an essential complexity ratchet, not a style overhaul.
 select = ["E4", "E7", "E9", "F", "C901"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -66,6 +85,16 @@ select = ["E4", "E7", "E9", "F", "C901"]
 # test_pressure's shutil/subprocess/_parse_* surfaced for test monkeypatching);
 # F401 "imported but unused" is the wrong signal there.
 "**/__init__.py" = ["F401"]
+# Script entry points (run as `uv run scripts/<name>.py`, outside any package)
+# put scripts/ on sys.path before importing lib, so those imports sit below
+# code by design. Ruff already exempts a bare sys.path call; these scripts
+# also set sys.dont_write_bytecode, or check the PEP 723 dependencies before
+# the first third-party import (#752), which E402 does not exempt. One ignore
+# here in place of an inline noqa on every import (#1206). The five scripts are
+# named because a ruff glob's `*` also matches `/`: `scripts/*.py` would switch
+# E402 off for all of lib/. A new script joins the list by decision, not by
+# default.
+"scripts/{assess_evidence,assess_fix,assess_signals,identity_candidates,complexity-treemap,doc-graph-svg,instruction-map-svg}.py" = ["E402"]
 
 [tool.ruff.lint.mccabe]
 # Per-function cyclomatic complexity. 15 fences current reality: every function
@@ -127,19 +156,25 @@ enable_error_code = ["ignore-without-code"]
 # (pythonpath = scripts) and no mutant would match. Committing the link keeps
 # this config self-contained: CI and the /assess opt-in mutation pass run it as
 # checked out. /assess's walks do not descend the link (treemap entries are
-# keyed by resolved path), so nothing is counted twice. Run locally from
+# keyed by resolved path), so nothing is counted twice. A copy tool that
+# flattens symlinks writes src as a text file holding "scripts"; that breaks
+# a mutmut run (and, in a git checkout, tests/test_symlink_walks.py's link
+# check), so the first command below stops on it, as
+# .github/workflows/mutation.yml does in CI (vendoring routes that keep the
+# link: docs/contributing/standalone-skills.md). Run locally from
 # skills/assess, then remove mutants/ (gitignored, and skipped by /assess):
-#   uv run --locked --with mutmut==3.8.0 mutmut run
+#   test "$(readlink src)" = scripts || { echo "src must be a symlink to scripts" >&2; false; } &&
+#     uv run --locked --with mutmut==3.8.0 mutmut run
 #   uv run --locked --with mutmut==3.8.0 mutmut results   # survivors
 #   rm -rf mutants
 source_paths = ["src"]
 only_mutate = [
-    "src/lib/stats_diff.py",
-    "src/lib/promissory_markers.py",
-    "src/lib/python_regions.py",
-    "src/lib/doc_staleness.py",
-    "src/lib/doc_graph.py",
-    "src/lib/keyhole_signals.py",
+    "src/lib/complexity/stats_diff.py",
+    "src/lib/keyhole/promissory_markers.py",
+    "src/lib/keyhole/python_regions.py",
+    "src/lib/docs/doc_staleness.py",
+    "src/lib/docs/doc_graph.py",
+    "src/lib/keyhole/keyhole_signals.py",
 ]
 # Each mutant runs only the tests mutmut's coverage pass maps to it; this list
 # bounds that pass to the suites that own the modules in scope. (tests_dir is
@@ -160,3 +195,9 @@ pytest_add_cli_args_test_selection = [
     "tests/test_keyhole_suppression.py",
     "tests/test_keyhole_untrusted_hotspot.py",
 ]
+# mutmut copies only source_paths, tests/ and the config files into mutants/.
+# The modules in scope read checks/core.toml (lib.manifest.check_manifest) and
+# levels/default.toml (lib.scoring.signal_grades) from the skill folder, so
+# without these the stats pass fails before any mutant runs.
+# tests/test_mutation_workflow.py pins both.
+also_copy = ["checks", "levels"]

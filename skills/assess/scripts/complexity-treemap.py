@@ -36,7 +36,7 @@ Scoring tiers (size + complexity):
   2. scc       -> keyword-heuristic complexity, covers 200+ languages.
                   Skipped for files lizard already scored. Optional.
      Dart files scc scored also get an approximate per-function breakdown
-     from lib/dart_complexity.py (the `dart-scanner` backend), since lizard
+     from lib/complexity/dart_complexity.py (the `dart-scanner` backend), since lizard
      has no Dart reader.
 
 Churn window auto-widens (12mo -> 24mo -> 5y -> all-time) until at least
@@ -55,12 +55,13 @@ Output is a single self-contained SVG with hover tooltips on every block
 Build artifacts (main.dart.js, *.min.js, *.bundle.js, *.map, files under
 node_modules/dist/build/.next/.nuxt/etc.) and generated code (*.pb.go,
 *.connect.go, *_pb.ts, wire_gen.go, zz_generated_*.go, *.freezed.dart,
-*.designer.cs, etc.), and generated test reports (Playwright html-report/,
-Lighthouse, ZAP, *.jsonl under a nested fixtures/) are filtered by default
+*.designer.cs, etc.), generated test reports (Playwright html-report/,
+Lighthouse, ZAP, *.jsonl under a nested fixtures/) and SVG images, which scc
+scores as XML (#1232), are filtered by default
 so compiled bundles and protoc-emitted bindings don't dominate the "most
 complex" lists with code nobody wrote by hand. If a single remaining file
-still holds >30% of total LOC, a warning prints to stderr suggesting it
-might be a build artifact that needs .gitignore; if the 5 largest files are
+still holds >30% of total LOC, a warning prints to stderr naming it dominant,
+and a likely build artifact only on content evidence; if the 5 largest files are
 all scc-scored data files with complexity 0, a hint names
 .assess/config.toml as the place to exclude them. Pass --include-artifacts
 to disable the filter entirely.
@@ -75,42 +76,41 @@ import fnmatch
 import json
 import math
 import shutil
-import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import cast
-
-import lizard
-import matplotlib.pyplot as plt
-import numpy as np
 
 # Shared layout/SVG primitives and churn machinery live in lib/ so the code
 # heatmap, the docs heatmap, and the Layer 0 staleness metric reuse one
 # implementation. Only the colour mapping differs per heatmap and stays local.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Without uv the PEP 723 dependencies may be absent: print the
+# install line and exit 1 before the first third-party import, not a traceback (#752).
+from lib.tool_lookup import require_packages
+require_packages((("lizard", "lizard==1.23.0"), ("squarify", "squarify"), ("matplotlib", "matplotlib"), ("numpy", "numpy")))
+import lizard
+import matplotlib.pyplot as plt
+import numpy as np
 from lib.assess_config import resolve_excludes
-from lib.dart_complexity import (
-    BACKEND_NAME as DART_BACKEND,
-    dart_function_scores,
-)
-from lib.git_churn import (
-    churn_is_degenerate,
-    git_churn_scores,
-    pick_churn_window,
-)
-from lib.generated_files import (
-    GENERATED_NAME_PATTERNS,
-    generated_reason,
-)
+from lib.class_sizes import loc_by_class
+from lib.plugin_version import read_version
+from lib.complexity.dart_complexity import BACKEND_NAME as DART_BACKEND, dart_function_scores
+from lib.complexity.generated_files import GENERATED_NAME_PATTERNS, artifact_evidence, generated_reason
+from lib.history.git_churn import churn_is_degenerate, git_churn_scores, pick_churn_window, rename_paths
+from lib.run.run_scope import Scope, resolve_scope
 from lib.run_context_types import (
-    Distribution, FnCcnBlock, GeneratedExclusion, HotspotRow, KeyholeBudget,
+    Distribution, FnCcnBlock, GeneratedExclusion, KeyholeBudget,
     ScoredHotspotRow, SizeBlock, SubtreeTokens,
 )
-from lib.treemap_render import (
-    ColoredFile, Rect, Rgba, adaptive_cap, blend_to_grey, build_tree, layout, plural, write_svg,
+from lib.complexity import scc_scan
+from lib.complexity.scc_coverage import (
+    DATA_LANGUAGES, backend_by_language, complexity_unreliable, file_level_by_language,
+)
+from lib.complexity.stats_rows import code_band, file_ccn_rows, top_lists
+from lib.complexity.treemap_render import (
+    ColoredFile, Rect, Rgba, adaptive_cap, blend_to_grey, build_tree, churn_window_of, layout, plural, write_svg,
 )
 
 
@@ -144,7 +144,7 @@ EXCLUDE_DIRS = {".git", "node_modules", "dist", "build", "target", "vendor",
 #     files were protobuf bindings).
 # Files that match no glob but declare themselves generated (a header marker)
 # or carry payload-length lines are caught by content in `collect`, via
-# lib.generated_files, and listed in the stats file's `excluded_generated`.
+# lib.complexity.generated_files, and listed in the stats file's `excluded_generated`.
 # Pass --include-artifacts to disable.
 EXCLUDE_FILE_PATTERNS = [
     # --- build artifacts ---
@@ -195,6 +195,8 @@ EXCLUDE_FILE_PATTERNS = [
     "lighthouse-report.html", "lighthouse-results.json",
     "zap-report.*",
     "zap_report.html", "zap_report.json", "zap_report.xml", "zap_report.md",
+    # --- images scc reads as text (#1232): a committed diagram is not source ---
+    "*.svg",
 ]
 
 # Path-aware defaults: (directory name, basename glob). A file matches when the
@@ -203,7 +205,7 @@ EXCLUDE_FILE_PATTERNS = [
 # does not count: a bare top-level `fixtures/` often holds hand-kept reference
 # data, while a nested `fixtures/` (`test/fixtures/`, `mcp/test/fixtures/`)
 # holds recorded tool output. Path-aware like `EXCLUDE_PATH_SEQUENCES` in
-# lib/doc_graph.py, but broader: any `fixtures` component below the top level
+# lib/docs/doc_graph.py, but broader: any `fixtures` component below the top level
 # matches, whatever its parent, since recorded JSONL sits under `mcp/test/`,
 # `src/` or `e2e/` as often as under `tests/`.
 EXCLUDE_NESTED_PATH_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -306,25 +308,11 @@ def scc_scores(
         return {}
     extra_dirs = extra_exclude_dirs or set()
     extra_pats = extra_exclude_patterns or []
-    # scc's --exclude-dir wants a comma-separated list. Merge defaults with
-    # user-supplied dirs so scc skips them at scan time (cheaper than
-    # filtering in Python after the fact).
-    excludes = ",".join(sorted(EXCLUDE_DIRS | extra_dirs))
-    try:
-        raw = subprocess.run(
-            ["scc", "--by-file", "--format", "json",
-             f"--exclude-dir={excludes}", str(root)],
-            capture_output=True, text=True, check=True,
-        ).stdout
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        print(f"warning: scc failed ({e}); continuing without scc scores",
-              file=sys.stderr)
-        return {}
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        print("warning: scc returned invalid JSON; continuing without scc scores",
-              file=sys.stderr)
+    # scc skips the excluded dirs at scan time (--exclude-dir). In a git repo it
+    # reads past .gitignore and the tracked list filters instead (#1772).
+    tracked = scc_scan.tracked_under(root)
+    payload = scc_scan.walk(root, EXCLUDE_DIRS | extra_dirs, tracked is not None)
+    if payload is None:
         return {}
     scores: dict[Path, tuple[int, float]] = {}
     for lang_block in payload:
@@ -333,6 +321,8 @@ def scc_scores(
             try:
                 rel = path.relative_to(root)
             except ValueError:
+                continue
+            if tracked is not None and path not in tracked:
                 continue
             if not include_artifacts and _is_build_artifact(rel):
                 continue
@@ -366,7 +356,7 @@ def _add_dart_scores(files: list[tuple[Path, int, float, str]],
     """Give scc-scored ``.dart`` files the approximate per-function breakdown.
 
     lizard has no Dart reader, so scc scores Dart at file level only; the
-    ``dart-scanner`` backend (lib/dart_complexity.py) fills ``fn_ccn_by_path``,
+    ``dart-scanner`` backend (lib/complexity/dart_complexity.py) fills ``fn_ccn_by_path``,
     the worst function's name and the backend name for each such file.
     """
     for path, _loc, _metric, src in files:
@@ -388,11 +378,12 @@ def collect(root: Path, by: str = "complexity",
             include_artifacts: bool = False,
             extra_exclude_dirs: set[str] | None = None,
             extra_exclude_patterns: list[str] | None = None,
-            scope: Path | None = None,
+            scope: Scope | None = None,
             excluded_generated: list[GeneratedExclusion] | None = None,
             scc_languages: dict[Path, str] | None = None,
             fn_names: dict[Path, str] | None = None,
             fn_backends: dict[Path, str] | None = None,
+            read: set[Path] | None = None,
             ) -> tuple[list[tuple[Path, int, float, str]], str,
                        dict[Path, int] | None, str | None,
                        dict[Path, list[float]]]:
@@ -408,7 +399,7 @@ def collect(root: Path, by: str = "complexity",
       function breakdown, so its other paths are absent here). Threaded to `write_stats` so the report can
       separate per-function violations from file-level aggregates (issue #58).
 
-    `scope` (an absolute path under `root`) restricts scoring to a subtree for
+    `scope` (a `Scope` of folders under `root`, #1110) restricts scoring to them for
     `/assess <path>` monorepo scoping. The scan still roots at `root` so the
     config/exclude resolution and churn windowing are unchanged; the scored file
     list, dominance check, and churn axis then see only the subtree - so a scoped
@@ -416,7 +407,7 @@ def collect(root: Path, by: str = "complexity",
     it (the default) for a whole-repo run.
 
     `excluded_generated`, when a list, receives one ``{"path", "reason"}`` entry
-    (repo-relative path) per file the content checks in lib.generated_files
+    (repo-relative path) per file the content checks in lib.complexity.generated_files
     dropped: a generator header in the first lines (``generated-header``) or a
     payload-length average line (``long-lines``). ``include_artifacts`` skips
     those checks as it skips the filename globs.
@@ -430,6 +421,9 @@ def collect(root: Path, by: str = "complexity",
 
     `fn_backends`, when a dict, receives the backend name of every path scored
     by a backend other than lizard (`write_stats` defaults the rest to lizard).
+
+    `read`, when a set, receives every path a backend returned, those with no
+    code line included (`_scc_unread` counts none of them as unread).
     """
     lz = lizard_scores(
         root, include_artifacts=include_artifacts,
@@ -451,14 +445,11 @@ def collect(root: Path, by: str = "complexity",
     for path, (loc, cx) in sc.items():
         if path not in lz:
             files.append((path, loc, cx, "scc"))
+    (set() if read is None else read).update(lz, sc)
     files = [f for f in files if f[1] > 0]
     if scope is not None:
-        scope_abs = scope.resolve()
-        files = [f for f in files if f[0].resolve().is_relative_to(scope_abs)]
-        fn_ccn_by_path = {
-            p: v for p, v in fn_ccn_by_path.items()
-            if p.resolve().is_relative_to(scope_abs)
-        }
+        files = [f for f in files if scope.contains(f[0])]
+        fn_ccn_by_path = {p: v for p, v in fn_ccn_by_path.items() if scope.contains(p)}
     if not include_artifacts:
         kept: list[tuple[Path, int, float, str]] = []
         for f in files:
@@ -485,7 +476,7 @@ def collect(root: Path, by: str = "complexity",
     aux_label: str | None = None
 
     if by == "churn":
-        churn = git_churn_scores(root, scope=scope)
+        churn = git_churn_scores(root, scope=scope, renames=rename_paths(root))
         if not churn:
             _git_not_found_warning(root)
             effective_by = "complexity"
@@ -501,18 +492,32 @@ def collect(root: Path, by: str = "complexity",
     return files, effective_by, aux_data, aux_label, fn_ccn_by_path
 
 
+def _scc_unread(root: Path, read: set[Path],
+                include_artifacts: bool, extra_dirs: set[str],
+                extra_patterns: list[str], scope: Scope | None) -> scc_scan.SccUnread | None:
+    """Tracked files scc could score that this run did not, warning when any (#1772)."""
+    def skip(path: Path, rel: Path) -> bool:
+        if _is_user_excluded(rel, set(), extra_patterns) or (scope is not None and not scope.contains(path)):
+            return True
+        return not include_artifacts and (_is_build_artifact(rel) or generated_reason(path) is not None)
+    block = scc_scan.unread(root, read, EXCLUDE_DIRS | extra_dirs, skip)
+    if block is not None and block["files"] != 0:
+        print(f"warning: not read by scc: {scc_scan.describe(block)}", file=sys.stderr)
+    return block
+
+
 DOMINANCE_WARN_THRESHOLD = 0.30  # one file >30% of total LOC = suspicious
 
 
 def _warn_if_dominated_by_one_file(
     files: list[tuple[Path, int, float, str]],
 ) -> None:
-    """If a single file is >30% of total LOC, flag it as likely-build-artifact.
+    """If a single file is >30% of total LOC, report it as dominant.
 
-    Compiled bundles (main.dart.js, *.min.js) that slip past the filter
-    skew every percentile and dominate the treemap. The size signal alone
-    is enough to flag suspects - human-written codebases rarely have one
-    file holding a third of the LOC.
+    It is called a likely build artifact only when ``artifact_evidence`` finds
+    a content signal (sourcemap, bundler banner, generator header, long
+    lines). Size alone is not evidence: a hand-written browser content script
+    can hold a third of a small extension (#1491).
     """
     if len(files) < 2:
         return
@@ -528,15 +533,15 @@ def _warn_if_dominated_by_one_file(
     share = biggest[1] / total_loc
     if share < DOMINANCE_WARN_THRESHOLD:
         return
-    print(
-        f"warning: one file holds {share:.0%} of scoreable LOC "
-        f"({biggest[1]:,} of {total_loc:,}).\n"
-        f"         {biggest[0].name} - looks like a build artifact or "
-        f"generated file.\n"
-        f"         If so, add it to .gitignore and re-run. To score it "
-        f"anyway, pass --include-artifacts.",
-        file=sys.stderr,
-    )
+    evidence = artifact_evidence(biggest[0])
+    detail = (f"likely a build artifact ({evidence}).\n         If so, add it to "
+              ".gitignore and re-run." if evidence else
+              "dominant, with no content evidence of build output.\n"
+              "         If it is source, report the concentration; if it is "
+              "tracked reference data,\n         exclude it in .assess/config.toml.")
+    print(f"warning: one file holds {share:.0%} of scoreable LOC "
+          f"({biggest[1]:,} of {total_loc:,}).\n"
+          f"         {biggest[0].name} is {detail}", file=sys.stderr)
 
 
 SCC_ONLY_HINT_TOP_N = 5  # the largest blocks a reader sees first
@@ -698,7 +703,7 @@ def _print_biggest(files: list[tuple[Path, int, float, str]], root: Path,
         if aux_data is not None:
             aux_str = f"  {aux_label} {aux_data.get(path, 0):>4d}"
         print(f"  {tokens.get(path, 0):>9,} est.tok  {loc:>7} loc  "
-              f"{metric_label} {metric:>5.0f}{aux_str}  [{src:6}]  {rel}")
+              f"{metric_label} {metric:>5.0f}{aux_str}  [{src:6}]  {rel.as_posix()}")
 
 
 def render(files: list[tuple[Path, int, float, str]],
@@ -733,14 +738,14 @@ def render(files: list[tuple[Path, int, float, str]],
     tokens = (tokens_by_path if tokens_by_path is not None
               else est_tokens_by_path(files))
     overrides = _survivor_overrides(files, survivor_density)
-    tree = build_tree(files_colored, root, aux_data, aux_label or "",
+    tree = build_tree(files_colored, root, aux_data, (aux_label or "") if aux_data else "",
                       node_overrides=overrides or None, size_by=tokens)
     W, H = 1600.0, 1000.0
     rects: list[Rect] = []
     layout(tree, 0, 0, W, H, rects)
 
-    write_svg(rects, root, W, H, out_path, show_labels, metric_label,
-              show_survivor_legend=bool(overrides))
+    write_svg(rects, root, W, H, out_path, show_labels, metric_label, show_survivor_legend=bool(overrides),
+              churn_window=churn_window_of(by, aux_label if aux_data else None))
 
     print(f"wrote {out_path}  ({len(files)} {plural(len(files), 'file')}, "
           f"{sum(1 for f in files if f[3] == 'lizard')} lizard, "
@@ -757,7 +762,7 @@ def render(files: list[tuple[Path, int, float, str]],
 # ARTIFACT_SCHEMA_VERSION, which assess_core stamps on run-context.json; the
 # treemap keeps its own copy of the constant.
 # test_complexity_treemap asserts the two stay equal.
-ARTIFACT_SCHEMA_VERSION = "1.4.0"
+ARTIFACT_SCHEMA_VERSION = "1.46.0"
 
 
 def _new_run_id() -> str:
@@ -774,30 +779,26 @@ def _read_plugin_version() -> str:
         scripts/complexity-treemap.py -> scripts/ -> skills/assess/ -> skills/ -> repo root
     Stamped into the stats sidecar so a later run can detect when its prior
     snapshot came from a differently-filtered plugin and suppress a misleading
-    diff (filter-mismatched "graduated" ghosts). Returns "unknown" if absent.
+    diff (filter-mismatched "graduated" ghosts). The standalone skill has no
+    plugin.json and reads its build's version file instead (lib.plugin_version,
+    #1166). Returns "unknown" if neither holds one.
     """
-    plugin_json = Path(__file__).resolve().parents[3] / ".claude-plugin" / "plugin.json"
-    try:
-        data = json.loads(plugin_json.read_text(encoding="utf-8"))
-        return str(data.get("version", "unknown"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return "unknown"
+    return read_version(Path(__file__).resolve().parents[3] / ".claude-plugin" / "plugin.json")
 
 
 # Version of the complexity-stats.json layout the diff compares. A cross-run
 # diff is only trustworthy when both snapshots share this schema; a bump here
 # is a structural change to the sidecar shape (a metric added/removed/redefined)
 # that voids the diff against an older snapshot until the next clean run
-# re-seeds the baseline (lib.diff_reliability._diff_is_reliable reads it).
-STATS_SCHEMA_VERSION = 5  # 2: generated-file content excludes + excluded_generated
+# re-seeds the baseline (lib.complexity.diff_reliability._diff_is_reliable reads it).
+STATS_SCHEMA_VERSION = 9  # 2: generated-file content excludes + excluded_generated
                           # 3: generated test-report excludes + loc/est_tokens max_code/max_data
                           # 4: fn_ccn.source list + backend_by_language, rows max_fn_name
                           # 5: dart-scanner fills max_fn_ccn for Dart rows, moving their score
-
-# scc language names counted as data, not code, for the `max_code` / `max_data`
-# split in the stats file. Data files stay in the treemap: a large hand-kept
-# fixture is weight an agent may have to read.
-DATA_LANGUAGES = frozenset({"JSON", "YAML", "JSONL"})
+                          # 6: files key, every scored file's {path, ccn} (#556)
+                          # 7: complexity_unreliable, scc-only files with implausibly low ccn (#590)
+                          # 8: loc_by_class, the size split by path class (#820)
+                          # 9: code_band, fn_ccn.file_level_by_language, *.svg dropped (#1232-5)
 
 # Per-function complexity backends, by name, with whether their counts are
 # approximate. `fn_ccn.source` in the stats file lists the ones that scored a
@@ -822,26 +823,6 @@ def _lizard_version() -> str:
         return "unknown"
 
 
-def _scc_version() -> str | None:
-    """Capture the installed scc version, or ``None`` when scc is not on PATH.
-
-    scc prints ``scc version 3.7.0``; the trailing token is the version. Only
-    stamped into the sidecar when scc actually scored files, so its absence in
-    the stats is honest (scc contributed nothing) rather than a false "unknown".
-    """
-    if shutil.which("scc") is None:
-        return None
-    try:
-        out = subprocess.run(
-            ["scc", "--version"], capture_output=True, text=True, check=True,
-        ).stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        return None
-    if not out:
-        return None
-    return out.split()[-1]
-
-
 def _tool_versions(files: list[tuple[Path, int, float, str]]) -> dict[str, str]:
     """Map the complexity backends that scored this run to their versions.
 
@@ -851,7 +832,7 @@ def _tool_versions(files: list[tuple[Path, int, float, str]]) -> dict[str, str]:
     """
     versions: dict[str, str] = {"lizard": _lizard_version()}
     if any(f[3] == "scc" for f in files):
-        scc_v = _scc_version()
+        scc_v = scc_scan.version()
         if scc_v is not None:
             versions["scc"] = scc_v
     return versions
@@ -1024,33 +1005,6 @@ def _scoring_coverage(files: list[tuple[Path, int, float, str]]) -> dict[str, in
     }
 
 
-def _backend_by_language(
-    files: list[tuple[Path, int, float, str]],
-    langs: dict[Path, str],
-    backend_of: dict[Path, str],
-) -> dict[str, str | None]:
-    """Map each scc language to its per-function backend, or None.
-
-    See ``write_stats`` for which languages get a key.
-    """
-    covered: dict[str, str] = {}
-    uncovered: set[str] = set()
-    for path, _loc, metric, _src in files:
-        lang = langs.get(path)
-        if not lang:
-            continue
-        if path in backend_of:
-            covered[lang] = backend_of[path]
-        elif metric > 0 and lang not in DATA_LANGUAGES:
-            uncovered.add(lang)
-    # A language counts as covered only when no file of it with decision points
-    # fell back to scc: partial coverage reads as null, not as the backend.
-    return {
-        lang: (None if lang in uncovered else covered[lang])
-        for lang in covered.keys() | uncovered
-    }
-
-
 def _enrich_row(path: Path, loc: int, ccn: float, src: str, *,
                 aux_data: dict[Path, int] | None,
                 tokens: dict[Path, int], root: Path,
@@ -1108,12 +1062,13 @@ def _fn_ccn_block(files: list[tuple[Path, int, float, str]],
 
     backends_used = sorted({backend_of[f[0]] for f in files
                             if f[0] in backend_of})
-    backend_by_language = _backend_by_language(files, langs, backend_of)
+    by_language = backend_by_language(files, langs, backend_of)
     return {
         "basis": "per-function",
         "source": [{"name": n, "approximate": FN_BACKENDS.get(n, False)}
                    for n in backends_used],
-        "backend_by_language": dict(sorted(backend_by_language.items())),
+        "backend_by_language": dict(sorted(by_language.items())),
+        "file_level_by_language": file_level_by_language(files, langs, backend_of),
         "function_count": len(fn_population),
         **_distribution(fn_population),
     }
@@ -1129,7 +1084,7 @@ def _provenance(files: list[tuple[Path, int, float, str]]) -> dict[str, object]:
         "run_id": _new_run_id(),
         "plugin_version": _read_plugin_version(),
         # Layout version of this sidecar. A cross-run diff is only comparable
-        # when both snapshots share it (lib.diff_reliability._diff_is_reliable).
+        # when both snapshots share it (lib.complexity.diff_reliability._diff_is_reliable).
         "schema_version": STATS_SCHEMA_VERSION,
         # The complexity backends and their captured versions. A backend version
         # change can shift scores, so a later run flags the diff as not
@@ -1137,30 +1092,6 @@ def _provenance(files: list[tuple[Path, int, float, str]]) -> dict[str, object]:
         # it scored files.
         "lizard_version": tool_versions["lizard"],
         **({"scc_version": tool_versions["scc"]} if "scc" in tool_versions else {}),
-    }
-
-
-def _strip_score(rows: list[ScoredHotspotRow]) -> list[HotspotRow]:
-    return [cast(HotspotRow, {k: v for k, v in r.items() if k != "_score"}) for r in rows]
-
-
-def _top_lists(enriched: list[ScoredHotspotRow]) -> dict[str, list[HotspotRow]]:
-    """``top_hotspots`` / ``top_complex`` / ``top_large``, ten rows each."""
-    # Ties break on the repository-relative path, ascending, under Python's
-    # default byte ordering for `str`. Without it a stable single-key sort
-    # hands ties back in scanner emission order, so which of a tied group
-    # makes the top ten depends on how lizard and scc happened to enumerate
-    # the tree - and membership of `top_hotspots` decides which files get a
-    # wiki page and a first-flagged date (issue #426). The primary keys are
-    # unchanged, so no file moves when the values differ; this is the same
-    # `(-primary, path)` shape the attention list took in #357.
-    by_score = sorted(enriched, key=lambda f: (-f["_score"], f["path"]))
-    by_ccn = sorted(enriched, key=lambda f: (-f["ccn"], f["path"]))
-    by_loc = sorted(enriched, key=lambda f: (-f["loc"], f["path"]))
-    return {
-        "top_hotspots": _strip_score(by_score[:10]),
-        "top_complex": _strip_score(by_ccn[:10]),
-        "top_large": _strip_score(by_loc[:10]),
     }
 
 
@@ -1174,7 +1105,8 @@ def write_stats(files: list[tuple[Path, int, float, str]],
                 excluded_generated: list[GeneratedExclusion] | None = None,
                 languages_by_path: dict[Path, str] | None = None,
                 fn_name_by_path: dict[Path, str] | None = None,
-                fn_backend_by_path: dict[Path, str] | None = None) -> None:
+                fn_backend_by_path: dict[Path, str] | None = None,
+                scc_unread: scc_scan.SccUnread | None = None) -> None:
     """Write a JSON stats sidecar summarising the treemap data.
 
     Consumed by the /assess skill: percentiles drive Layer 3 (linter) scoring,
@@ -1210,7 +1142,8 @@ def write_stats(files: list[tuple[Path, int, float, str]],
     ``languages_by_path`` (scc's language name per path, from ``collect``)
     splits the ``loc`` and ``est_tokens`` maxima into ``max_code`` and
     ``max_data``: a file whose language is in ``DATA_LANGUAGES`` is data,
-    everything else code. A side with no files reports 0.
+    everything else code. A side with no files reports 0. ``loc_by_class``
+    splits the line counts by path class (``lib.class_sizes``, #820).
 
     ``fn_name_by_path`` gives each row's ``max_fn_name`` (null wherever
     ``max_fn_ccn`` is null). ``fn_backend_by_path`` names the per-function
@@ -1218,22 +1151,28 @@ def write_stats(files: list[tuple[Path, int, float, str]],
     ``fn_ccn.source`` lists the backends that scored a file, as
     ``{name, approximate}`` objects from ``FN_BACKENDS``, and
     ``fn_ccn.backend_by_language`` maps each scc language to its backend, or to
-    null when any of its files with decision points was scored by scc at file
-    level only (so partial coverage reads as null). A language gets a key when a
+    null when no backend scored a file of it; ``fn_ccn.file_level_by_language``
+    counts the files with decision points scc alone scored, so partial coverage
+    reads as the backend plus that count (#1235). A language gets a key when a
     backend scored one of its files or scc counted a decision point in one;
     data and markup (JSON, YAML, Markdown), where scc counts none, get no key,
     but CSS maps to null because scc counts decision points in it.
 
+    ``files`` lists every scored file as ``{path, ccn}``, sorted by path and
+    uncapped, for the doc-complexity join (issue #556).
+
+    ``complexity_unreliable`` lists the scc-only files whose ccn is an order of
+    magnitude below their language's median density (``lib.complexity.scc_coverage``,
+    issue #590); the run reports them as a ``COMPLEXITY_UNRELIABLE`` anomaly.
+    Their rows still rank on the scc figure, which the report labels approximate.
+
+    ``scc_unread`` counts the tracked files scc could score that this run did not
+    (``lib.complexity.scc_scan``, #1772); null when there is nothing to compare.
+
     ``top_hotspots``, ``top_complex`` and ``top_large`` each rank on their own
-    key (composite score, aggregate ccn, loc) and break ties on the
-    repository-relative path, ascending. Files tie often - many share a
-    complexity or a line count - and without the tie-break the ten that make a
-    list depend on the order lizard and scc emitted them in, so a tied file can
-    swap in and out between runs on the same commit (issue #426). The
-    tie-break adds and removes no key, so it does not move
-    ``STATS_SCHEMA_VERSION``: a bump would make ``_diff_is_reliable`` reject
-    every stored snapshot and discard each repository's cross-run diff for a
-    run, which a pure ordering change has not earned.
+    key (composite score, aggregate ccn, loc) and break ties on the path
+    (``lib.complexity.stats_rows``, #426). ``code_band`` is the union of the
+    same lists over the files a per-function backend scored (#1234).
     """
     fn_ccn_by_path = fn_ccn_by_path or {}
     fn_names = fn_name_by_path or {}
@@ -1262,7 +1201,7 @@ def write_stats(files: list[tuple[Path, int, float, str]],
         "excluded_generated": list(excluded_generated or []),
         "scoring_coverage": _scoring_coverage(files),
         "churn_window": aux_label,
-        # Churn-measurement reliability (lib.git_churn.churn_is_degenerate). True
+        # Churn-measurement reliability (lib.history.git_churn.churn_is_degenerate). True
         # when the history is degenerate - every file ~1 commit - so the
         # saturation axis carries no signal and the hotspot composite's churn
         # term (sqrt(1 + commits)) is near-constant. A reader (and the report)
@@ -1271,6 +1210,8 @@ def write_stats(files: list[tuple[Path, int, float, str]],
         # The maxima split by scc language (DATA_LANGUAGES), so a large
         # JSON fixture cannot pass for the largest source file.
         "loc": _size_block(locs, is_data),
+        # Lines per path class (lib.class_sizes): L4 level 2 reads the source p95 (#820).
+        "loc_by_class": loc_by_class(((_rel_path(f[0], root), f[1]) for f in files), root),
         # Estimated tokens (~chars/4) - the keyhole size unit. Sized the treemap
         # blocks and feeds the hotspot composite. `budget` rolls the per-file
         # totals into the "does the relevant slice fit one keyhole?" finding.
@@ -1289,7 +1230,17 @@ def write_stats(files: list[tuple[Path, int, float, str]],
         "fn_ccn": _fn_ccn_block(files, fn_ccn_by_path, fn_backend_by_path,
                                 langs),
         "churn": (_distribution(churns) if aux_data is not None else None),
-        **_top_lists(enriched),
+        **top_lists(enriched),
+        # The same lists over per-function-backend files alone (#1234).
+        "code_band": code_band(enriched, {_rel_path(p, root) for p in fn_ccn_by_path}),
+        # Every scored file as {path, ccn}, uncapped and sorted by path: the
+        # doc-complexity join reads it so a complex file outside every top-10
+        # list still reaches the join (issue #556).
+        "files": file_ccn_rows(enriched),
+        # scc-only files whose ccn is implausibly low for their size (#590).
+        "complexity_unreliable": complexity_unreliable(files, langs, fn_ccn_by_path, root),
+        # Tracked files of an scc language that were not scored (#1772).
+        "scc_unread": scc_unread,
     }
 
     out_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
@@ -1390,9 +1341,9 @@ def _build_parser() -> argparse.ArgumentParser:
               "`exclude_patterns`)."),
     )
     ap.add_argument(
-        "--scope", type=Path, metavar="SUBDIR",
+        "--scope", type=Path, metavar="SUBDIR", action="append",
         help=("Restrict scoring to a subtree of the repo (for `/assess <path>` "
-              "monorepo scoping). A path under the analysed root; the scan still "
+              "monorepo scoping). A path or glob under the analysed root, repeatable; the scan still "
               "roots at the repo (so excludes and churn windowing are unchanged) "
               "but only files under this subtree are scored, so the treemap "
               "carries no signal from a sibling directory. Omit for a whole-repo "
@@ -1401,23 +1352,18 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _resolve_scope(root: Path, scope_arg: Path | None) -> tuple[Path | None, str | None]:
-    """The resolved ``--scope`` subtree, or an error message when it does not
-    exist or sits outside ``root``. (None, None) for a whole-repo run."""
-    if scope_arg is None:
-        return None, None
-    scope = scope_arg if scope_arg.is_absolute() else (root / scope_arg)
-    scope = scope.resolve()
-    if not scope.exists():
-        return None, f"error: scope path {scope} does not exist"
-    if not scope.is_relative_to(root):
-        return None, f"error: scope path {scope} is not under {root}"
-    return scope, None
+def _resolve_scope(root: Path, scope_args: list[Path] | None) -> tuple[Scope | None, str | None]:
+    """The resolved ``--scope`` folders, or an error message when one does not exist,
+    sits outside ``root`` or matches nothing. (None, None) for a whole-repo run."""
+    try:
+        return resolve_scope(root, scope_args or [])[0], None
+    except ValueError as e:
+        return None, f"error: {e}"
 
 
-def _no_files_message(scope: Path | None, excluded_generated: list[GeneratedExclusion]) -> str:
+def _no_files_message(scope: Scope | None, excluded_generated: list[GeneratedExclusion]) -> str:
     """The dead-end error when nothing is left to score."""
-    where = f" under {scope}" if scope is not None else ""
+    where = f" under {', '.join(str(r) for r in scope.roots)}" if scope is not None else ""
     # Content excludes can drop every file (an all-generated SDK subtree
     # under --scope); name them so the dead end explains itself.
     why = (
@@ -1428,18 +1374,12 @@ def _no_files_message(scope: Path | None, excluded_generated: list[GeneratedExcl
     return f"error: no scoreable files found{where}{why}"
 
 
-def _out_path_and_title(root: Path, scope: Path | None,
+def _out_path_and_title(root: Path, scope: Scope | None,
                         out_arg: Path | None) -> tuple[Path, str]:
     """The SVG path (``-o`` or a name derived from the root and scope) and the
     treemap title."""
-    scope_label = (
-        str(scope.relative_to(root)) if scope is not None and scope != root
-        else None
-    )
-    default_name = (
-        f"hotspot-{root.name}-{scope_label.replace('/', '-')}.svg"
-        if scope_label else f"hotspot-{root.name}.svg"
-    )
+    scope_label = scope.label if scope is not None and scope.roots != (root,) else None
+    default_name = f"hotspot-{root.name}-{scope.slug}.svg" if scope and scope_label else f"hotspot-{root.name}.svg"
     out = out_arg or Path(default_name)
     title = (
         f"Hotspot: {root.name}/{scope_label}" if scope_label
@@ -1478,6 +1418,7 @@ def main() -> int:
     scc_languages: dict[Path, str] = {}
     fn_names: dict[Path, str] = {}
     fn_backends: dict[Path, str] = {}
+    read: set[Path] = set()
     files, effective_by, aux_data, aux_label, fn_ccn_by_path = collect(
         root, by="hotspot", include_artifacts=args.include_artifacts,
         extra_exclude_dirs=extra_dirs,
@@ -1487,16 +1428,21 @@ def main() -> int:
         scc_languages=scc_languages,
         fn_names=fn_names,
         fn_backends=fn_backends,
+        read=read,
     )
+    unread = _scc_unread(root, read, args.include_artifacts, extra_dirs, extra_patterns, scope)
     if not files:
         print(_no_files_message(scope, excluded_generated), file=sys.stderr)
+        if args.stats and shutil.which("scc"):  # scc reads every language: a measured empty set (#959)
+            write_stats([], aux_data, aux_label, root, args.stats,
+                        excluded_generated=excluded_generated, scc_unread=unread)
         return 1
 
     _warn_if_dominated_by_one_file(files)
     # Is the churn axis trustworthy? A degenerate history (shallow clone, fresh
     # import, squashed/extracted tree) shows ~1 commit per file, so the
     # saturation axis is a flat non-signal. Detected via the single source of
-    # truth in lib.git_churn and threaded to render (drop the axis) and
+    # truth in lib.history.git_churn and threaded to render (drop the axis) and
     # write_stats (record the flag). Computed only in hotspot mode (aux_data set).
     churn_degenerate = aux_data is not None and churn_is_degenerate(
         aux_data.values()
@@ -1521,11 +1467,9 @@ def main() -> int:
     if args.stats:
         write_stats(files, aux_data, aux_label, root, args.stats,
                     fn_ccn_by_path=fn_ccn_by_path, tokens_by_path=tokens,
-                    churn_degenerate=churn_degenerate,
-                    excluded_generated=excluded_generated,
-                    languages_by_path=scc_languages,
-                    fn_name_by_path=fn_names,
-                    fn_backend_by_path=fn_backends)
+                    churn_degenerate=churn_degenerate, excluded_generated=excluded_generated,
+                    languages_by_path=scc_languages, fn_name_by_path=fn_names,
+                    fn_backend_by_path=fn_backends, scc_unread=unread)
     return 0
 
 

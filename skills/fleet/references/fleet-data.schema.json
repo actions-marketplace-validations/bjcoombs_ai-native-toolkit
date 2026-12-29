@@ -1,0 +1,1358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bjcoombs/ai-native-toolkit/skills/fleet/references/fleet-data.schema.json",
+  "title": "fleet data bundle",
+  "description": "fleet-data.json written by skills/fleet/scripts/fleet.py: the run stamp, the maturity model rows, the ownership and system unit trees with rolled-up levels, and per repository its units, web URL, per-row level, value and reason, and its Step, next Step, tally and owner exclusions as level.json gives them, with each unit's Step roll-up. Generated from lib/fleet/fleet_data.py by lib/fleet/fleet_data_schema.py.",
+  "type": "object",
+  "properties": {
+    "fleet_data_version": {
+      "const": 6
+    },
+    "run": {
+      "type": "object",
+      "properties": {
+        "toolkit_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plugin_version": {
+          "type": "string"
+        },
+        "scan_date": {
+          "type": "string"
+        },
+        "window": {
+          "type": "string"
+        },
+        "levels_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counts_only": {
+          "type": "boolean"
+        },
+        "paths_hashed": {
+          "type": "boolean"
+        },
+        "scans": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fleet_config_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": "boolean"
+        },
+        "managed_settings": {
+          "type": "boolean"
+        },
+        "rules_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "type": "object",
+          "properties": {
+            "selected": {
+              "type": "integer"
+            },
+            "scanned_ok": {
+              "type": "integer"
+            },
+            "failed": {
+              "type": "integer"
+            },
+            "qualifying": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "failed",
+            "qualifying",
+            "scanned_ok",
+            "selected"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "counts_only",
+        "fleet_config_sha256",
+        "levels_version",
+        "managed_settings",
+        "paths_hashed",
+        "platform",
+        "plugin_version",
+        "repositories",
+        "rules_sha256",
+        "scan_date",
+        "scans",
+        "toolkit_commit",
+        "window"
+      ],
+      "additionalProperties": false
+    },
+    "model": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "org",
+              "team"
+            ]
+          },
+          "top_level": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "title",
+          "top_level"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "enum": [
+              "ownership",
+              "system"
+            ]
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "view": {
+                  "enum": [
+                    "ownership",
+                    "system"
+                  ]
+                },
+                "parent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "org",
+                    "division",
+                    "department",
+                    "team",
+                    "system"
+                  ]
+                },
+                "source": {
+                  "enum": [
+                    "path",
+                    "github_teams",
+                    "codeowners",
+                    "mapping"
+                  ]
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "owners": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "owner_count": {
+                  "type": "integer"
+                },
+                "repos": {
+                  "type": "integer"
+                },
+                "levels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "row": {
+                        "type": "string"
+                      },
+                      "met": {
+                        "type": "integer"
+                      },
+                      "measured": {
+                        "type": "integer"
+                      },
+                      "repos": {
+                        "type": "integer"
+                      },
+                      "lowest_level": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "lowest_level",
+                      "measured",
+                      "met",
+                      "repos",
+                      "row"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "step": {
+                  "type": "object",
+                  "properties": {
+                    "measured": {
+                      "type": "integer"
+                    },
+                    "repos": {
+                      "type": "integer"
+                    },
+                    "lowest_step": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "next_step": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "step": {
+                              "type": "integer"
+                            },
+                            "held": {
+                              "type": "integer"
+                            },
+                            "gates": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "gate": {
+                                    "type": "string"
+                                  },
+                                  "row": {
+                                    "type": "string"
+                                  },
+                                  "level": {
+                                    "type": "integer"
+                                  },
+                                  "held": {
+                                    "type": "integer"
+                                  },
+                                  "not_measured": {
+                                    "type": "integer"
+                                  },
+                                  "excluded": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "excluded",
+                                  "gate",
+                                  "held",
+                                  "level",
+                                  "not_measured",
+                                  "row"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "gates",
+                            "held",
+                            "step"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lowest_step",
+                    "measured",
+                    "next_step",
+                    "repos"
+                  ],
+                  "additionalProperties": false
+                },
+                "tags": {
+                  "type": "object",
+                  "properties": {
+                    "measured": {
+                      "type": "integer"
+                    },
+                    "repos": {
+                      "type": "integer"
+                    },
+                    "cells": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "type": "string"
+                          },
+                          "met": {
+                            "type": "integer"
+                          },
+                          "measured": {
+                            "type": "integer"
+                          },
+                          "verified": {
+                            "type": "integer"
+                          },
+                          "not_measured": {
+                            "type": "integer"
+                          },
+                          "hazards": {
+                            "type": "integer"
+                          },
+                          "declined": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "declined",
+                          "hazards",
+                          "measured",
+                          "met",
+                          "not_measured",
+                          "tag",
+                          "verified"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "cells",
+                    "measured",
+                    "repos"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "key",
+                "kind",
+                "levels",
+                "name",
+                "owner_count",
+                "owners",
+                "parent",
+                "repos",
+                "source",
+                "step",
+                "tags",
+                "view"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "units",
+          "view"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "web_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owners": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner_count": {
+            "type": "integer"
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "view": {
+                  "enum": [
+                    "ownership",
+                    "system"
+                  ]
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "unit",
+                "view"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "row": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "level",
+                    "unknown"
+                  ]
+                },
+                "level": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "top_level": {
+                  "type": "integer"
+                },
+                "signal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "value": {
+                  "type": [
+                    "integer",
+                    "number",
+                    "boolean",
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "why": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "floor": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "level",
+                "reason",
+                "row",
+                "signal",
+                "status",
+                "top_level",
+                "value",
+                "why"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "step": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "step": {
+                    "type": "integer"
+                  },
+                  "blockers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "gate"
+                          ]
+                        },
+                        "gate": {
+                          "type": "string"
+                        },
+                        "condition": {
+                          "type": "string"
+                        },
+                        "polarity": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "met",
+                            "unmet",
+                            "not_applicable",
+                            "not_measured",
+                            "declined"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "disposition": {
+                          "enum": [
+                            "excluded_by_owner"
+                          ]
+                        },
+                        "exclusion_kind": {
+                          "enum": [
+                            "not_applicable",
+                            "measured_elsewhere",
+                            "tool_unsupported",
+                            "false_positive",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "blockers",
+                  "step"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tally": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "met": {
+                    "type": "integer"
+                  },
+                  "measured": {
+                    "type": "integer"
+                  },
+                  "not_measured": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "measured",
+                  "met",
+                  "not_measured"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exclusions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "not_applicable",
+                    "measured_elsewhere",
+                    "tool_unsupported",
+                    "false_positive",
+                    "other"
+                  ]
+                },
+                "source": {
+                  "enum": [
+                    "repo"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "reason",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "gate_blockers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "gate": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "met",
+                    "unmet",
+                    "not_applicable",
+                    "not_measured",
+                    "declined"
+                  ]
+                },
+                "disposition": {
+                  "enum": [
+                    "excluded_by_owner",
+                    null
+                  ]
+                }
+              },
+              "required": [
+                "disposition",
+                "gate",
+                "state"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "in_place": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "row": {
+                  "type": "string"
+                },
+                "level": {
+                  "type": "integer"
+                },
+                "top": {
+                  "type": "boolean"
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "why": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "gates",
+                "level",
+                "row",
+                "top"
+              ],
+              "additionalProperties": false
+            },
+            "description": "the level result's practices in place (#1334): each row at its top level and each row a gate of a Step already held reads, with the gate ids and the check manifest's why; empty when not measured"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "type": "string"
+                    },
+                    "met": {
+                      "type": "integer"
+                    },
+                    "measured": {
+                      "type": "integer"
+                    },
+                    "verified": {
+                      "type": "integer"
+                    },
+                    "not_measured": {
+                      "type": "integer"
+                    },
+                    "hazards": {
+                      "type": "integer"
+                    },
+                    "declined": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "declined",
+                    "hazards",
+                    "measured",
+                    "met",
+                    "not_measured",
+                    "tag",
+                    "verified"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_rows": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "package",
+                            "skill",
+                            "agents",
+                            "commands"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "step": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "next_step": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "next_blocker": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "gate": {
+                              "type": "string"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "disposition": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "disposition",
+                            "gate",
+                            "state"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "type": "string"
+                          },
+                          "met": {
+                            "type": "integer"
+                          },
+                          "measured": {
+                            "type": "integer"
+                          },
+                          "verified": {
+                            "type": "integer"
+                          },
+                          "not_measured": {
+                            "type": "integer"
+                          },
+                          "hazards": {
+                            "type": "integer"
+                          },
+                          "declined": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "declined",
+                          "hazards",
+                          "measured",
+                          "met",
+                          "not_measured",
+                          "tag",
+                          "verified"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "learn_from": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "kind",
+                    "learn_from",
+                    "next_blocker",
+                    "next_step",
+                    "step",
+                    "tags"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "learn_from": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "active",
+          "exclusions",
+          "gate_blockers",
+          "in_place",
+          "key",
+          "learn_from",
+          "next_step",
+          "owner_count",
+          "owners",
+          "reason",
+          "rows",
+          "status",
+          "step",
+          "tags",
+          "tally",
+          "unit_rows",
+          "units",
+          "web_url"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "opportunities": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "measured": {
+              "type": "integer"
+            },
+            "in_place": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "at_top": {
+                    "type": "integer"
+                  },
+                  "measured": {
+                    "type": "integer"
+                  },
+                  "not_measured": {
+                    "type": "integer"
+                  },
+                  "not_measured_reasons": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "reason": {
+                          "type": "string"
+                        },
+                        "count": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "at_top",
+                  "measured",
+                  "not_measured",
+                  "not_measured_reasons",
+                  "row"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "biggest_lift": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "row": {
+                      "type": "string"
+                    },
+                    "level": {
+                      "type": "integer"
+                    },
+                    "signal": {
+                      "type": "string"
+                    },
+                    "repo_count": {
+                      "type": "integer"
+                    },
+                    "repos": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "gate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "step": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "change": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "done_when": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "why": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "change",
+                    "done_when",
+                    "gate",
+                    "level",
+                    "repo_count",
+                    "repos",
+                    "row",
+                    "signal",
+                    "step",
+                    "text",
+                    "why"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shared_templates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "includers": {
+                    "type": "integer"
+                  },
+                  "row": {
+                    "type": "string"
+                  },
+                  "level": {
+                    "type": "integer"
+                  },
+                  "signal": {
+                    "type": "string"
+                  },
+                  "repo_count": {
+                    "type": "integer"
+                  },
+                  "repos": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "includers",
+                  "kind",
+                  "level",
+                  "repo_count",
+                  "repos",
+                  "row",
+                  "signal",
+                  "source",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "step_lifts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "type": "string"
+                  },
+                  "row": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "gate": {
+                    "type": "string"
+                  },
+                  "step": {
+                    "type": "integer"
+                  },
+                  "multi_step": {
+                    "type": "boolean"
+                  },
+                  "repo_count": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "condition",
+                  "gate",
+                  "multi_step",
+                  "repo_count",
+                  "row",
+                  "step",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "biggest_lift",
+            "in_place",
+            "measured",
+            "shared_templates"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tag_profile": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string"
+              },
+              "conditions": {
+                "type": "integer"
+              },
+              "countable": {
+                "type": "integer"
+              },
+              "repos": {
+                "type": "integer"
+              },
+              "measured": {
+                "type": "integer"
+              },
+              "median": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "p25": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "p75": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "conditions",
+              "countable",
+              "measured",
+              "median",
+              "p25",
+              "p75",
+              "repos",
+              "tag"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "packs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "repos": {
+            "type": "integer"
+          },
+          "practices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "condition": {
+                  "type": "string"
+                },
+                "row": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "level": {
+                  "type": "integer"
+                },
+                "met": {
+                  "type": "integer"
+                },
+                "measured": {
+                  "type": "integer"
+                },
+                "not_measured": {
+                  "type": "integer"
+                },
+                "polarity": {
+                  "enum": [
+                    "hazard"
+                  ]
+                }
+              },
+              "required": [
+                "condition",
+                "level",
+                "measured",
+                "met",
+                "not_measured",
+                "row",
+                "title"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "practices",
+          "repos",
+          "sha256",
+          "version"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "fleet_data_version",
+    "model",
+    "opportunities",
+    "repos",
+    "run",
+    "views"
+  ],
+  "additionalProperties": false
+}

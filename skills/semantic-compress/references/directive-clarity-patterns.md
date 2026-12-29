@@ -6,7 +6,7 @@ What this doc does: name the instruction shapes that force a reading model to **
 
 An instruction is **directive-clear** when it names the action to take in the words the reader acts on. It has **latent action** when the reader must first run an inference step - derive the positive action from a prohibition, infer an action from a stated fact, or resolve a vague pointer - before any work happens. Latent action is a tax paid on every read. The four patterns below are the surface shapes that carry it.
 
-A pattern match is a *candidate* for rewrite, not a verdict. Some latent-action instructions are **battle-scars** - prohibitions earned from a specific past failure, where the prohibition itself is the load-bearing content. Those are flagged for preservation, never rewritten. This doc finds candidates; the classifier decides which survive.
+A pattern match is a *candidate* for rewrite, not a verdict. Some latent-action instructions are **battle-scars** - prohibitions earned from a specific past failure, where the prohibition itself is the substance. Those are flagged for preservation, never rewritten. This doc finds candidates; the classifier decides which survive.
 
 ## Pattern 1: Bare negation
 
@@ -40,7 +40,7 @@ The first is a near-miss: the positive action sits in surrounding text, so the r
 
 | Source | Statement | Latent action |
 |--------|-----------|---------------|
-| `CLAUDE.md` | "CodeRabbit re-reviews and resolves its own threads" | "let CodeRabbit resolve its threads; push code changes instead of replying" |
+| `CLAUDE.md` | "CodeRabbit resolves its own threads" | "let CodeRabbit resolve its threads; push code changes instead of replying" |
 | `marathon` | "Idle teammate != dead teammate" | "check the worktree for subagent activity before killing an idle teammate" |
 | `pr-review-merge` | "GitHub sometimes returns `mergeStateStatus: UNKNOWN` even when all checks pass" | "on UNKNOWN with green CI and zero unresolved threads, retry up to 3 times then treat as CLEAN" |
 

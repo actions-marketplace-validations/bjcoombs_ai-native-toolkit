@@ -13,6 +13,10 @@ from transform_skill import (
     strip_frontmatter,
 )
 
+# Anchored to this file, not the cwd, so the suite reads the same sources when it
+# is collected from another directory alongside the other test trees (#1169).
+SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
+
 
 # ── strip_chat_skip ──────────────────────────────────────────────────────────
 
@@ -154,10 +158,9 @@ def test_config_has_required_keys():
 
 def test_assess_config_covers_all_markers():
     from standalone_skill_config import SKILLS
-    from pathlib import Path
     import re
     in_file: set[str] = set()
-    for md in Path("../skills/assess").rglob("*.md"):
+    for md in (SKILLS_ROOT / "assess").rglob("*.md"):
         in_file |= set(re.findall(r"<!-- chat-replace:(\S+?) -->", md.read_text()))
     in_config = set(SKILLS["assess"]["replacements"])
     uncovered = in_file - in_config
@@ -434,8 +437,7 @@ def test_huddle_plugin_source_retains_team_mode_infrastructure():
     deprecation), delete this test in the same PR with a note in the commit
     message explaining the deprecation path.
     """
-    from pathlib import Path
-    source = Path("../skills/huddle/SKILL.md").read_text("utf-8")
+    source = (SKILLS_ROOT / "huddle" / "SKILL.md").read_text("utf-8")
 
     required_tool_names = [
         "SendMessage",         # cross-agent messaging (the capability that gates team mode)
@@ -467,13 +469,40 @@ def test_huddle_config_covers_all_markers():
     """Every chat-replace marker in huddle sources must have a config entry,
     and every config entry must correspond to a marker in the source."""
     from standalone_skill_config import SKILLS
-    from pathlib import Path
     import re
     in_file: set[str] = set()
-    for md in Path("../skills/huddle").rglob("*.md"):
+    for md in (SKILLS_ROOT / "huddle").rglob("*.md"):
         in_file |= set(re.findall(r"<!-- chat-replace:(\S+?) -->", md.read_text()))
     in_config = set(SKILLS["huddle"]["replacements"])
     uncovered = in_file - in_config
     unused = in_config - in_file
     assert not uncovered, f"huddle markers with no config entry: {uncovered}"
     assert not unused, f"huddle config keys with no marker in source: {unused}"
+
+
+# ── generated_files (#1166) ────────────────────────────────────────────────
+
+def test_generated_files_are_written_into_the_zip_with_lf(tmp_path):
+    src = _make_fake_skill(tmp_path)
+    (src / "plugin-version.json").write_text('{"version": "stale"}\n')
+    out_zip = tmp_path / "fake.zip"
+    issues = build_standalone_skill_zip(
+        skill_source_dir=src, out_zip=out_zip, standalone_name="fake",
+        standalone_description="fake desc", replacements={},
+        generated_files={"plugin-version.json": '{"version": "1.2.3"}\r\n'},
+    )
+    assert issues == []
+    with zipfile.ZipFile(out_zip) as zf:
+        # The generated text wins over a same-named source file, and keeps LF endings.
+        assert zf.read("fake/plugin-version.json") == b'{"version": "1.2.3"}\n'
+
+
+@pytest.mark.parametrize("dest", ["../escape.json", "/abs.json"])
+def test_generated_files_refuse_a_path_outside_the_skill(tmp_path, dest):
+    src = _make_fake_skill(tmp_path)
+    with pytest.raises(ValueError, match="generated_files dest"):
+        build_standalone_skill_zip(
+            skill_source_dir=src, out_zip=tmp_path / "fake.zip", standalone_name="fake",
+            standalone_description="fake desc", replacements={},
+            generated_files={dest: "x"},
+        )

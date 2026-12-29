@@ -2,12 +2,17 @@
 
 Deterministic library modules for the `/assess` engine. No LLM calls anywhere in this
 package - every function is a pure transform of filesystem, git, or pre-computed signal
-data, with two bounded exceptions. Live GitHub reads are confined to `gh_cli.py`; they
-are optional (they need a github.com remote and an authenticated `gh`) and degrade to
-`available: False` with a reason, never to a clean result. The opt-in mutation pass's uv
+data, with three bounded exceptions. Live platform reads are confined to `gh_cli.py`
+(GitHub) and `gitlab_cli.py` (GitLab), which run their CLI through `platform_cli.py`;
+the headless runner makes them only under `--platform`. They are optional (they need a github.com or
+GitLab remote and an authenticated `gh` or `glab`) and degrade to `available: False`
+with a reason, never to a clean result. The opt-in mutation pass's uv
 runner (`test_pressure/mutmut3.py`) may fetch mutmut, pytest and the assessed package's
 dependencies from the package index on first use, into a scratch environment; it runs
-only on explicit consent and degrades to a named `reason`. The LLM reads
+only on explicit consent and degrades to a named `reason`. The `/assess --fix` delivery
+(`starter_delivery.py`, #1154) is the one network write: only with the opt-in `--pr`, a clean
+tree, an authenticated `gh` or `glab` and a run from the default branch's tip, it pushes a branch and opens a pull (merge) request;
+any failed precondition leaves the commit on the local branch, with a named `reason`. The LLM reads
 `run-context.json` after the core finishes; it does not call into these modules.
 
 ## The assess_core.py -> lib seam
@@ -32,23 +37,29 @@ Two modules are the identified co-change hotspots in the git history:
   the six named derived findings. Because it touches every upstream signal, it
   co-changes with the core on almost every schema or signal-set change.
 
-The seam is narrowing. A scan that reads only what the core hands it and feeds no
-later block is declared once in `scan_registry.py` (`SCANS`) and run by one loop, so
-adding such a scan edits its own module, its test, that table and this file - not
-`assess_core.py`. Scans still hand-wired in `build_run_context` move to the table in
-batches; until then both patterns exist, and the table is the one to extend.
+The seam is narrowing. Every run-context block is declared once in `run/scan_registry.py`
+(`SCANS`) and run by one loop, so adding a scan edits its own module, its test, that
+table and this file - not `assess_core.py`. The setup steps (scope, artifact directory,
+run id, stats and diff, instruction grading, first-flagged map) are entries too; their
+adapters live in `run/run_setup.py`, the read-side adapters in `run/core_scans.py`. The
+doc-staleness keys and the doc x complexity join joined the table last (#558), so the
+core assigns no key by hand. The table only reads: `run/run_publish.py` writes the wiki,
+badge and `run-context.json` after the scans (#557), so `build_run_context` has no
+file-system side effects and `build_and_publish_run` adds the publish step (#660).
 
 Seeing these two files in the same commit as `assess_core.py` is expected, not a
 defect.
 
-The core keeps only the orchestration: `build_run_context`, `run_opt_in_mutation` and
-`main`, plus `_new_run_id` and `_read_plugin_version`. Its helpers live in seven modules, one per seam: `instruction_files.py`
+The core keeps only the orchestration: `build_run_context` (one `run_scans` call,
+writing nothing), `build_and_publish_run` (the same, then the publish call, which
+`main` uses), `run_opt_in_mutation` and `main`.
+Its helpers live in seven modules, one per seam: `instruction_files.py`
 (instruction-file grading), `diff_reliability.py` (cross-run diff trust),
 `wiki_state.py` (first-flagged dates and run supersession), `run_wiki.py` (the wiki
-pages, index and log for one run), `context_blocks.py` (scan results serialised into
+pages, index and log for one run), `run/context_blocks.py` (scan results serialised into
 run-context blocks), `mutation_cap.py` (the `test_pressure` shape and the Layer 6 cap)
-and `run_scope.py` (`--scope` and the artifact directory), plus the
-`artifact_schema.py` constant. A change to one of these concerns edits its module and
+and `run/run_scope.py` (`--scope` and the artifact directory), plus the
+`artifact_schema.py` and `assess_method.py` constants. A change to one of these concerns edits its module and
 its test; `assess_core.py` moves only when the order of the pipeline or the
 run-context key order changes.
 
@@ -79,1528 +90,242 @@ agent) trusts the boundary deliberately rather than being surprised by the seam:
   and README follow by hand in the same PR. `skills/assess/tests/test_ci_workflow.py`
   fails the build when the template's pin drifts from `.github/workflows/assess-gate.yml`
   or the README.
+- **`fleet/fleet_method.py` <-> `checks/core.toml` and `levels.py`.** The fleet stamp's
+  `rules_sha256` hashes the loaded `MaturityModel` with a denylist of naming keys
+  (`UNHASHED_KEYS`), so a new model key is hashed by default; `collectors` lists each core
+  collector's `revision`. A collector whose output in the fleet golden changes must bump its
+  `revision`: `tests/test_collector_fingerprints.py` compares the golden against
+  `tests/fixtures/fleet_golden/collector_fingerprints.json`, and `make regen` refuses to record
+  a changed output under an unchanged revision (#952).
+- **`templates/assess-gate.yml` <-> four collectors' `revision`.** `ci_includes.is_toolkit_gate_text`
+  compares a GitLab `component:` file with the template's lines below its `---` (#1179), so a
+  change to the job body changes what `ci_checks`, `secrets_guard`, `review_automation` and
+  `ci_model_jobs` report for a mirror of the gate. The fleet golden has no such mirror, so
+  `tests/test_collector_fingerprints.py` does not catch it; instead
+  `tests/test_ci_gate_include.py` pins a digest of the body and fails on an edit until the
+  four revisions are bumped and the digest re-recorded. Edits to the `spec:` header and its
+  input defaults do not trip it.
+- **`fleet/fleet_rescore.py` <-> `fleet/fleet_data.py`.** `rescore` rebuilds a stored run's cells and
+  roll-ups with `fleet_data`'s own `repo_cells`, `row_roll_up` and `step_fields` (with
+  `fleet_data_steps.step_roll_up`), so a
+  change to how `build_fleet_data` computes a cell or a unit roll-up moves both.
+  `tests/test_fleet_rescore.py::test_rescore_recomputes_the_unit_roll_ups`
+  fails when a re-scored run differs from a fresh `build_fleet_data` over the same rows.
+- **`history/account_discovery.py` <-> `agent_identity.py`.** The `dependency_bot_hint` evidence
+  token reads `agent_identity.is_dependency_bot`, the same test `AuthorMatcher` buckets a
+  `dependency_bot` with, so widening `DEPENDENCY_BOT_RULES` moves both the `ai_usage`
+  counts and the identities awaiting confirmation. `account_discovery` imports only
+  public names from `agent_identity` (#1031).
+
+- **`tracker_evidence.py` <-> `agents/agent_building_vocab.py` and `hosting/merged_sample.py`.**
+  The outside-tracker scan (#1710) takes its tracker slugs from the vocabulary's `tracker` kind
+  and its client evidence from the `agent_building` block, so a tracker added to `PACKAGES`
+  becomes a tracker kind here too; its platform counts read the sample's `title` and
+  `headRefName` (`PR_FIELDS`) or GitLab's `title` and `source_branch`, so dropping either from
+  the sample's read misses the keys only that field carries and lowers those counts. It types the sample structurally and never
+  imports the platform clients, which keeps it an offline scan.
 
 None of these is a refactor task. They are recorded here so the seam is owned: if any is
 ever cut, this note is where the intended boundary is written down.
 
 ---
 
+## Check manifest whys (#939)
+
+Every check manifest entry says why it matters to an agent. The loader is
+`check_manifest.load_manifest` (`manifest/check_manifest.py`); the why rules and accessors are in `manifest/manifest_whys.py`.
+
+| Entry | Where its why lives | Accessor |
+|---|---|---|
+| condition | `why` (and optional `why_source`) on the condition entry in its fragment, `checks/core/<scan key>.toml` | `manifest_whys.why_of`, `condition_whys` |
+| finding | `why` (and optional `why_source`) on the finding entry in its fragment | `manifest_whys.why_of` |
+| scan | the `whys` table of the collector that publishes it, keyed by scan name (the keys of its `headless` table); sources in `why_sources` | `manifest_whys.scan_why`, `scan_whys` |
+| truth tag | `[tags.<id>] why` in the root manifest, `checks/core.toml` (not a fragment) | `manifest_whys.tag_why` |
+| signal | none: a signal entry with `why` is rejected, and the catalog shows the why of each condition it feeds | - |
+
+**Version rule.** `manifest_version = 1` loads with no whys (every accessor returns `""`), and a
+version 1 manifest carrying any why, source or `tags` table is rejected. `manifest_version = 2`
+(the core) requires every why above, whatever the manifest's `owner`; a missing one is a named
+error such as `core/ci_checks.toml entries[4] (core.cond.layer-5-ci.1.enforced_test_runs).why:
+required`. A why is 1 to 300 characters and passes `lib.vocabulary` (no banned word, no layer
+number). A scan's why may be exactly `exempt: plumbing` only when no row or finding reads the
+scan, directly or through another collector's `reads` (a collector's read of its own block does
+not count); the catalog renders it "Run plumbing". A custom manifest that moves to version 2
+declares the eight truth-tag whys too, under its own root `tags` table; one that stays at
+version 1 needs none.
+
+**Where whys are written.** `measures.json` carries `why` and `why_source` on criteria, scans,
+findings and tags, and `docs/what-we-measure.md` renders them (`catalog_md`). In the run context,
+each `level.conditions[]` entry carries `why`: its criteria's whys in criterion order, each once,
+joined by one space (`level_tally.condition_why`), absent for a criterion with no manifest entry;
+`/fleet` writes the same in `level.json`. `headline.next_why` holds, for each blocking gate, the
+`why` of every condition of the gate's row up to its level that is not met, joined the same way
+(`""` with no gate blocker). Each `gap_actions` entry carries the `why` of the scan its `signal`
+names, and each `blocker_actions` entry its condition's `why`, with the manifest `fix` of the
+condition's criteria as its `action` (#1646), or `Make the <gate> gate hold.` for a condition
+whose criteria the manifest does not list. All are static text; counts-only output drops them, since a reader rejoins
+them from `measures.json` by id.
+
+---
+
+## Modules by subpackage
+
+Issue #917 moved `lib/` modules into subpackages, one group per pull request. A package
+`__init__.py` holds only its docstring, so importing a package imports none of its modules;
+`tests/test_self_architecture.py` enforces it. One exception: `test_pressure/__init__.py`,
+which predates the rule, is a facade that re-exports its package's names. The shared core
+(`run_context_types`, `assess_config`, `artifact_schema`, `assess_method`, `tool_lookup`,
+`vocabulary`, `agent_identity` and `fleet_config`) and the modules no group claimed stay at
+the root of `lib/`. A moved module keeps its filename.
+
+5.0.0 removed the old-path shims #917 left at `lib/<stem>.py`, and the lazy forwards in
+`fleet/__init__.py` and `counts_only/__init__.py` (#1399). Import a module by its package
+path (`lib.ci.ci_includes`, `lib.fleet.runner`, `lib.counts_only.content_free`) and run a
+script by its file in the package (`python scripts/lib/<pkg>/<stem>.py`).
+`tests/test_self_architecture.py` fails if a shim, or an import or patch string that names a
+lib path that is not a module, comes back.
+
+- **`agents/`**: what a repository builds with agents and how an agent runs in it, the
+  Layer 8 inputs. `agent_identity` is shared core and stays at the root; `agent_consistency`,
+  `agent_systems` and `agent_instructions_grader` moved with the `instructions` group. Files: `__init__.py`, `agent_building.py`, `agent_building_vocab.py`, `agent_environment.py`, `agent_harness.py`, `agent_instruction_rewrite.py`, `agent_job_guard.py`, `agent_job_scope.py`, `agent_manifests.py`, `agent_ops.py`, `gh_aw_imports.py`, `harness_settings.py`, `managed_settings.py`.
+- **`ci/`**: CI configuration read offline, the `ci` group (#1392, #1393): the committed CI
+  files read line by line (continuations, matrices, expressions, triggers), GitLab `include:`
+  items resolved offline and the merged line view, and the blocks built from them: CI checks
+  and their state, lint gates and lint inputs, model-backed jobs, review automation, merge and review rules kept as code (#856, with
+  the strict YAML reader `yaml_tree`) and shared tooling. The step-following modules read what one step runs: the shared CI-step
+  follower (`ci_step_follower`, with its path and safe-read half `ci_step_paths` and its make,
+  Gradle and Maven readers `ci_build_follower`, #845) that the older followers go through, action inputs,
+  composite actions, compound and shell statements, masking and its exemptions, scripts a
+  step calls, unsure lines, and the check, lint and type-check command classifier with its
+  lint vocabulary, and the test command classifier with its make and just recipe readers
+  (`ci_target_tests`, `ci_recipe_files`, #1819) and the step working directory they read from (`ci_workdirs`, #1834). `ci_workflow` emits the gate workflow and moved with the `report` group.
+  Files: `__init__.py`, `agent_evals.py`, `api_compat.py`, `apidiff_reraise.py`, `check_command.py`, `ci_action_inputs.py`, `ci_build_follower.py`, `ci_check_state.py`, `ci_checks.py`, `ci_composite.py`, `ci_compound.py`, `ci_continuations.py`, `ci_exempt.py`, `ci_expressions.py`, `ci_hazards.py`, `ci_include_inputs.py`, `ci_include_items.py`, `ci_includes.py`, `ci_job_commands.py`, `ci_kept_types.py`, `ci_lines.py`, `ci_lint_gates.py`, `ci_lint_inputs.py`, `ci_masking.py`, `ci_matrix.py`, `ci_merged_view.py`, `ci_model_jobs.py`, `ci_path_filters.py`, `ci_recipe_files.py`, `ci_scripts.py`, `ci_shell_text.py`, `ci_statements.py`, `ci_step_follower.py`, `ci_step_paths.py`, `ci_target_tests.py`, `ci_test_command.py`, `ci_triggers.py`, `ci_unsure.py`, `ci_workdirs.py`, `disclosure_reader.py`, `disclosure_script.py`, `disclosure_shell.py`, `disclosure_terms.py`, `docs_kept_true.py`, `lint_vocabulary.py`, `merged_ci.py`, `repo_guards.py`, `review_automation.py`, `review_rules.py`, `shared_tooling.py`, `yaml_tree.py`.
+- **`complexity/`**: the complexity treemap renderer, `scc` coverage, the Dart scanner and
+  the stats sidecar (its rows, cross-run diff and diff reliability), plus the generated- and
+  raw-source exclusions they apply. Files: `__init__.py`, `dart_complexity.py`, `diff_reliability.py`, `generated_files.py`, `raw_source.py`, `scc_coverage.py`, `scc_scan.py`, `stats_diff.py`, `stats_rows.py`, `treemap_render.py`.
+- **`counts_only/`**: the content-free copy of a run-context and its allow-list: the engine,
+  the field rules and their schema, the reason codes it keeps and the typed block shapes a
+  default criterion reads. `lib/counts_only.py` became `counts_only/content_free.py`, because
+  the package now holds that name. Files: `__init__.py`, `block_shapes.py`, `content_free.py`, `counts_only_rules.py`, `counts_only_schema.py`, `reason_codes.py`.
+- **`docs/`** ([README](docs/README.md)): the doc graph and the Layer 0 doc signals: links, claims, ownership,
+  provenance, staleness and its generator directives, the doc-to-complexity join and the
+  vault queries. `doc_graph` imports `ownership_parser` inside a function, because
+  `ownership_parser` imports `doc_graph`. The folder holds two kinds of file: the doc-scan
+  modules (`.py`) and every group's long module references (`.md`, one per module, #981).
+  Files: `__init__.py`, `doc_adoc.py`, `doc_claims.py`, `doc_complexity_join.py`, `doc_conventions.py`, `doc_directives.py`, `doc_graph.py`, `doc_graph_layout.py`, `doc_graph_rows.py`, `doc_links.py`, `doc_mintlify.py`, `doc_modularity.py`, `doc_ownership.py`, `doc_provenance.py`, `doc_rst.py`, `doc_staleness.py`, `doc_staleness_scale.py`, `doc_versions.py`, `ownership_parser.py`, `parallel_docs.py`, `vault_queries.py`.
+- **`fleet/`** ([README](fleet/README.md)): the `/fleet` runner, roll-ups, run history, published fleet schemas and
+  diagrams. `lib/fleet.py` became `fleet/runner.py`, because the package now holds that
+  name. `fleet_config` and
+  `fleet_activity` keep their prefix but are not fleet modules: `fleet_config` is shared core,
+  and `fleet_activity` moved with the `history` group. Files: `__init__.py`, `calibration_corpus.py`, `condition_demotion.py`, `condition_effect.py`, `fleet_achievements.py`, `fleet_achievements_runs.py`, `fleet_achievements_schema.py`, `fleet_agent_building.py`, `fleet_cleanup.py`, `fleet_cli_args.py`, `fleet_compare.py`, `fleet_coverage.py`, `fleet_credit.py`, `fleet_data.py`, `fleet_data_schema.py`, `fleet_data_steps.py`, `fleet_data_tags.py`, `fleet_data_units.py`, `fleet_diagrams.py`, `fleet_doc_freshness.py`, `fleet_front.py`, `fleet_group_schema.py`, `fleet_groups.py`, `fleet_hashed.py`, `fleet_heatmap.py`, `fleet_history.py`, `fleet_include_list.py`, `fleet_includes.py`, `fleet_labels.py`, `fleet_learn_from.py`, `fleet_legacy.py`, `fleet_level.py`, `fleet_level_schema.py`, `fleet_maturity.py`, `fleet_method.py`, `fleet_not_measured.py`, `fleet_next_steps.py`, `fleet_opportunities.py`, `fleet_opportunities_section.py`, `fleet_packs.py`, `fleet_page.py`, `fleet_page_assets.py`, `fleet_page_data.py`, `fleet_page_live.py`, `fleet_platform.py`, `fleet_publish.py`, `fleet_publish_session.py`, `fleet_publish_shards.py`, `fleet_radar.py`, `fleet_repo_facts.py`, `fleet_rescore.py`, `fleet_scanner_diff.py`, `fleet_shard.py`, `fleet_shard_index.py`, `fleet_schema.py`, `fleet_slope.py`, `fleet_stamp.py`, `fleet_step_funnel.py`, `fleet_step_lifts.py`, `fleet_step_movement.py`, `fleet_step_targets.py`, `fleet_svg.py`, `fleet_tag_heatmap.py`, `fleet_tag_profile.py`, `fleet_targets.py`, `fleet_targets_import.py`, `fleet_tooling_map.py`, `fleet_trends.py`, `fleet_units.py`, `fleet_view.py`, `fleet_why.py`, `runner.py`.
+- **`graph/`**: language import graphs and the static dependency structure built from
+  them. The builder registry, `import_graph_builders`, stays at the root: `import_graph`
+  imports it inside a function, because each builder imports `import_graph`.
+  Files: `__init__.py`, `import_graph.py`, `import_graph_go.py`, `import_graph_python.py`, `import_graph_typescript.py`, `structure_graph.py`.
+- **`history/`**: git history primitives and the windows over them, the `history` group
+  (#1397): file churn and its rename following, change coupling, the one history-window
+  grammar and the anchored window start, the commit anchor, the content paths a commit
+  touched, the fleet activity window, AI usage, the merge touch share (concurrency) and the bot and agent account discovery.
+  `fleet_activity` keeps its prefix but is not a fleet module (decision 7 on #917).
+  Files: `__init__.py`, `account_discovery.py`, `ai_usage.py`, `change_coupling.py`, `commit_anchor.py`, `concurrency.py`, `content_paths.py`, `fleet_activity.py`, `git_churn.py`, `history_window.py`.
+- **`hosting/`** ([README](hosting/README.md)): the `gh` and `glab` reads and the platform blocks built from them: the
+  shared merged sample, delivery, review reality, GitLab notes and CI lint, and config drift.
+  Named `hosting`, not `platform`, because a `lib/platform/` package would shadow the standard
+  library's `platform` module for any script run by path from `lib/` (decision 9 on #917).
+  `external_ci`, `external_ci_rules`, `gitlab_rules` and `unread_ci` (#884, #928) postdate the
+  #917 module map and stay at the root. Files: `__init__.py`, `approval_integrity.py`, `change_controls.py`, `commit_reconcile.py`, `config_drift.py`, `config_snapshots.py`, `delivery.py`, `deploy_controls.py`, `evidence_export.py`, `gh_cli.py`, `github_secret_scanning.py`, `gitlab_ci_lint.py`, `gitlab_cli.py`, `gitlab_include_renames.py`, `gitlab_notes.py`, `issue_outcomes.py`, `issue_outcomes_gitlab.py`, `merged_census.py`, `merged_sample.py`, `org_security_policy.py`, `platform_cli.py`, `review_reality.py`.
+- **`instructions/`**: agent instruction files read offline, the `instructions` group (#1394):
+  discovery of root, nested and path-scoped files and their scope globs, section placement,
+  content and claim checks, the always-loaded budget, the grader and the per-file records it
+  scores, the agent systems a repository configures and the consistency between their files,
+  the Claude Code configuration and its documented field sets, the guardrails the files
+  declare, and the commands they name with the per-repo index those commands resolve against, an offline token count that names its counter, the instruction complexity ratios, and the rules that load together and state opposite things on one subject.
+  Files: `__init__.py`, `agent_consistency.py`, `agent_instructions_grader.py`, `agent_systems.py`, `claude_config.py`, `claude_config_fields.py`, `command_index.py`, `command_resolver.py`, `guardrails.py`, `instruction_budget.py`, `instruction_claims.py`, `instruction_complexity.py`, `instruction_contradictions.py`, `instruction_content.py`, `instruction_discovery.py`, `instruction_files.py`, `instruction_globs.py`, `instruction_map.py`, `instruction_map_view.py`, `instruction_placement.py`, `token_counter.py`.
+- **`keyhole/`** ([README](keyhole/README.md)): the keyhole-readiness signals and findings, and the Layer 1 liveness
+  inputs: accretion, promissory markers, structure drift, hidden coupling, understanding,
+  archetype and the Dart and JVM capability entries. `promissory_markers` and
+  `accretion_ratchet` also run as scripts: run the moved file,
+  `python scripts/lib/keyhole/<stem>.py`. Files: `__init__.py`, `accretion_ratchet.py`, `archetype.py`, `coupling_analysis.py`, `coupling_nesting.py`, `dart_capabilities.py`, `instrumentation_scan.py`, `jvm_capabilities.py`, `keyhole_signals.py`, `liveness_scan.py`, `promissory_markers.py`, `python_regions.py`, `structure_drift.py`, `structure_drift_refs.py`, `understanding_analysis.py`.
+- **`manifest/`**: the check manifest loader (`checks/core.toml` and its fragments), its
+  structured validation errors, and the `why` rules the loader applies to every entry
+  (#939). Files: `__init__.py`, `check_manifest.py`, `check_validation.py`, `manifest_whys.py`.
+- **`report/`**: the artefacts a run writes, the `report` group (#1396): the `.assess/` wiki
+  pages, their first-flagged state and the per-run wiki update, the badge, the committed
+  findings snapshot and the reviews that clear a finding, the evidence check, the gap
+  actions, the anomaly flags, the "How this was measured" appendix, the gate workflow and its
+  Actions cost estimate, and the measures catalog with its Markdown, HTML, configure and
+  truth-tag views. `wiki_writer` and `ci_workflow` locate `templates/` from their own path
+  (`parents[3]`). `evidence_check` also runs as a script: run the moved file,
+  `python scripts/lib/report/evidence_check.py`. Files: `__init__.py`, `action_identity.py`, `action_scope.py`, `anomaly_detector.py`, `backlog_items.py`, `backlog_reconcile.py`, `backlog_schedule.py`, `backlog_wip.py`, `badge.py`, `blocker_actions.py`, `capability_section.py`, `catalog.py`, `catalog_configure.py`, `catalog_html.py`, `catalog_md.py`, `catalog_tags.py`, `change_controls_report.py`, `ci_workflow.py`, `contradictions_report.py`, `evidence_check.py`, `evidence_header.py`, `findings_snapshot.py`, `gap_actions.py`, `gate_cost.py`, `hotspot_pages.py`, `lead_opening.py`, `measured_appendix.py`, `reviewed_findings.py`, `run_wiki.py`, `structure_drift_report.py`, `wiki_state.py`, `wiki_writer.py`.
+- **`run/`**: the scan table and the run around it, the `run` group (#1398): the declared
+  scan registry, the scan plan a `--profile` or `--levels` run executes, the bounded scan
+  pool and the per-scan timings, the setup and read-side adapters and the publish step, the
+  run scope, the blocks serialised into the run context, the degrade helper, the consent
+  offers and decline markers, and the headless signals runner with its layer and static
+  entries, its published schema and the described scan blocks. `scan_plan`, `scan_pool` and
+  `scan_timings` postdate the #917 module map and moved with `scan_registry`, which they
+  serve; `unit_pass` (#1382) is one monorepo unit's pass as a function a worker process can
+  run. `scan_spec` (#848) is the spec machinery split out of `scan_registry`: `ScanSpec`, `validate`
+  and `spec_from_manifest`, re-exported there. `run_setup` and `signals` locate the repository root from their own path
+  (`parents[5]`). `signals_schema` also runs as a script: run the moved file,
+  `python scripts/lib/run/signals_schema.py`. The `run_context_types*` modules are shared
+  core and stay at the root. Files: `__init__.py`, `context_blocks.py`, `core_scans.py`, `decline_markers.py`, `degrade.py`, `headless_layers.py`, `headless_static.py`, `interactivity.py`, `offline.py`, `run_publish.py`, `run_scope.py`, `run_setup.py`, `scan_binding.py`, `scan_block_schemas.py`, `scan_block_schemas_ci_tests.py`, `scan_block_schemas_controls.py`, `scan_block_schemas_tracker.py`, `scan_plan.py`, `scan_pool.py`, `scan_registry.py`, `scan_spec.py`, `scan_timings.py`, `signals.py`, `signals_schema.py`, `unit_pass.py`.
+- **`scoring/`**: maturity models and how a run is scored against them, the `scoring` group
+  (#1395): the model loader with its condition fields, unknown-path hints and starter copy,
+  the input class and grade of each signal a condition reads, the verified tally with its
+  per-tag rows and result types, the layer and signal grades, the headline, the action
+  conditions and the next-step guidance. `signal_grades` locates `levels/default.toml` from
+  its own path (`parents[3]`). Files: `__init__.py`, `action_conditions.py`, `condition_evidence.py`, `decision_lines.py`, `evidence_classes.py`, `gate_words.py`, `hazard_sources.py`, `headline.py`, `instruction_gaps.py`, `layer_grades.py`, `lead_decisions.py`, `level_result_types.py`, `level_signals.py`, `level_tags.py`, `level_tally.py`, `levels.py`, `levels_fields.py`, `levels_hints.py`, `levels_starter.py`, `next_step_guidance.py`, `next_step_guidance_backlog.py`, `next_step_guidance_contracts.py`, `next_step_guidance_guards.py`, `next_step_guidance_hooks.py`, `next_step_guidance_includes.py`, `next_step_guidance_measure.py`, `next_step_guidance_outside.py`, `signal_grades.py`, `step_reading.py`.
+- **`test_pressure/`** (predates #917): write-side truth pressure, with a facade
+  `__init__.py` that re-exports the package's names. Files: `__init__.py`, `aggregate.py`, `budget.py`, `common.py`, `failure_reason.py`, `heuristics.py`, `importing_suite.py`, `interpreter_fallback.py`, `mutation.py`, `mutmut3.py`, `reason_paths.py`.
+- **`testing/`** ([README](testing/README.md)): the Layer 6 test signals outside `test_pressure/`: the coverage gate and
+  the readings it combines (coverage activation, CI coverage runs, the root coverage.py
+  config), the coverage report, test focus, sibling tests, import credit, the mutation cap
+  and refresh, untrusted hotspots, and the evidence-only behaviour-pinning test practices
+  (#855). Files: `__init__.py`, `behaviour_pins.py`, `behaviour_pins_manifests.py`, `ci_workdir.py`, `coverage_activation.py`, `coverage_ci.py`, `coverage_codecov.py`, `coverage_gate.py`, `coverage_includes.py`, `coverage_report.py`, `coverage_root_config.py`, `import_credit.py`, `mutation_cap.py`, `mutation_refresh.py`, `sibling_tests.py`, `test_focus.py`, `untrusted_hotspot.py`.
+
 ## Module reference
 
-### Data collection
+There is no per-module index here: each module documents itself in its own module docstring,
+a one-line summary followed by the details (`tests/test_self_architecture.py` enforces it).
+A module too long to hold its whole reference within its file-size limit keeps a summary
+and points at its own `docs/<module>.md`.
 
-**`git_churn.py`**
-Shared git-churn machinery: per-file commit counts over a configurable window, plus
-`git_commit_info` for snapshotting the exact SHA and timestamp at run time. Used by the
-code heatmap, the doc-staleness heatmap, and `doc_staleness.py` - churn is computed
-one way, not three. Pure subprocess + stdlib, no heavy dependencies.
-`git_commit_info`'s `dirty` flag runs `git status` under the `ASSESS_EXCLUDE_PATHSPEC`
-pathspec (issue #414), so the `.assess/` wiki the run has just rewritten - including a
-scoped `.assess/<slug>/` - never counts as an uncommitted edit, while a modified tracked
-file anywhere else still does. The line is whether a path moves what a scan *measures*,
-not whether anything reads it back: a later run does read the wiki (`complexity-stats.prior.json`
-for the cross-run diff, `first-flagged.json` for hotspot ages), but that shapes what the
-report says about figures already computed. `.assess/config.toml` is the exception -
-`assess_config.load_config` reads it before any scan and its excludes decide which files
-get measured - so it is checked by a second status call under `ASSESS_CONFIG_PATHSPEC`
-and OR-ed back in. That is the seam to keep in step if the config ever grows a second
-file or a scope-local path. Both pathspecs are built from `assess_config.ASSESS_DIR` and
-`CONFIG_FILE`, the same two constants `load_config` resolves its own path from, so
-renaming the directory or the file cannot leave the check pointing at a path that no
-longer exists (`test_assess_pathspecs_derive_from_assess_config` pins that).
-`content_commit_clock` is the last-content-change clock (issue #333): one `git log` pass
-over the docs' history that skips bulk mechanical commits (more than
-`BULK_COMMIT_DOC_SHARE` of the docs and at least `BULK_COMMIT_MIN_DOCS` of them, such as
-a licence-header sweep), so one sweep cannot reset every doc's staleness. A doc whose
-every commit is bulk falls back to its oldest commit and is flagged (`creation_fallback`),
-since that is a creation date rather than a content age. Historical paths are mapped
-through `change_coupling.build_rename_map`, so a mass rename keeps each doc's earlier
-content dates. On a git failure the clock is marked incomplete and degrades to the plain
-newest-commit read; a shallow clone is also marked incomplete.
+These modules have a long reference. Read the docstring first, then the reference when you
+need the detail. A new reference gets a row here: `tests/test_self_architecture.py` fails
+on one that is not linked.
 
-**`change_coupling.py`**
-Three signals derived from `git log`:
-- B1 change-coupling pairs: file pairs that co-change across commits (hidden edges
-  the import graph cannot see).
-- B2 containment ratio: fraction of commits to a module that touch only that module
-  (high = an island safe for keyhole edits).
-- B4 authorship: human/agent/mixed/unknown classification, e-mail-based and
-  deliberately conservative (never labels a human's work "agent" on weak evidence).
-
-`parse_commit_file_sets` lists each commit's files under the names they had then.
-`build_rename_map` reads `git log --name-status -M --diff-filter=R` into a `RenameMap`:
-`paths`, a historical-path to current-path map (chains resolved first: a path starts from its
-first rename and moves on only through a rename in a commit that descends from the one
-before, checked with `git merge-base --is-ancestor`, so a freed-and-refilled name is not
-chained through in sequence or across sibling branches; then any source name that exists
-again in the working tree is left out), and `complete`, False when git could not be read so an empty map is
-never mistaken for "no renames". `fold_renames` rewrites the commit sets through `paths`,
-so history made before a rename counts under the current path. `repo_top` is the shared
-`git rev-parse --show-toplevel` helper; the git-log readers take an optional `top` so a
-caller that already resolved it skips the extra subprocess. Both readers pin `-M` and
-`core.quotepath=false`, so rename detection ignores the user's `diff.renames` and
-non-ASCII paths come back literal, matching the files on disk.
-
-All results are JSON-serialisable so `assess_core` can drop them straight into
-`run-context.json`.
-
-**`generated_files.py`**
-Content checks for files that are not hand-written source but carry an ordinary name:
-`has_generated_header` sniffs the first 5 lines for a comment line carrying a generator marker (`GENERATED FILE` only when it opens the comment,
-`DO NOT EDIT`, `@generated`, `auto-generated` spaced, hyphenated or joined; matched
-case-insensitively; a marker further down is ignored), and `is_long_line_artifact` flags an
-average line length over the first 1 MB above `LONG_LINE_THRESHOLD` (1,000 characters, the shape of a base64 or
-minified payload). `generated_reason` returns `generated-header`, `long-lines` or None. The
-treemap's `collect` drops matching files unless `--include-artifacts` is passed and lists them
-in the stats file's `excluded_generated`, which `assess_core` copies into `run-context.json`
-for the report and gate to disclose. `GENERATED_NAME_PATTERNS` (`*.generated.*`, `*.gen.ts`,
-`database.types.ts`) is the shared list of generated-name globs: the treemap adds it to its filename
-excludes, and `assess_core` calls `matches_generated_name` so a file those globs newly exclude is never
-recorded as a graduated hotspot. Pure stdlib; an unreadable file is never excluded.
-
-### Static analysis
-
-**`structure_graph.py`**
-Python import-graph analysis (Signals A1-A4) via `grimp` + `networkx`:
-- A1 comprehension footprint: direct-dependency surface area for a unit.
-- A2 blob vs modular: strongly-connected components and Newman modularity Q.
-- A3 contracts: front-door vs burrow (internals-reaching) inbound edges.
-- A4 breakup candidates: packages whose sub-modules form separable clusters.
-
-Degrades to `available: False` when `grimp`/`networkx` are absent rather than
-blocking the run.
-
-Packages resolve by path, never by import name. grimp's default finder asks
-`importlib.util.find_spec`, which answers from `sys.modules` first, so a target
-package named `lib` (this repo's own `skills/assess/scripts/lib`) or `json` was
-graphed from whichever module of that name the running `/assess` had already
-imported. `build_import_map` swaps in a finder that maps each name to the
-directory `discover_packages` found, for the length of each build, and leaves
-`sys.path` and `sys.modules` alone. Two discovered packages sharing a name
-(`a/lib`, `b/lib`) go in separate builds, are graphed under their repo-relative
-paths, and are listed in the block's `name_collisions`. Each root holding a
-colliding name is a build of its own; all other roots share one. Any import
-between builds is unresolved, not only an import of the colliding name, since
-which copy wins depends on a runtime `sys.path`. The finder implements both shapes of
-grimp's package-finder port (`determine_package_directory` before 3.14,
-`determine_package_directories` from 3.14), so the `grimp>=3.0` floor holds.
-`structure_drift.py` builds its module map and communities through the same
-`build_import_map` / `import_digraph`.
-
-### Document analysis
-
-**`doc_graph.py`** *(co-change hotspot)*
-Doc link-graph for Layer 0 navigability. Parses `[[wikilinks]]` and
-`[text](relative/path)` links, resolves them to real files, and builds a directed
-graph. Derives PageRank centrality, orphan rate, connectivity, MOC validation, and
-doc->code association edges. The doc->code edges are reused by `doc_staleness.py` and
-`understanding_analysis.py`, making this module a shared dependency for the document
-analysis layer. Folds in vault-native navigation edges from `vault_queries.py` (`.base`
-hubs become entry nodes; `dataview` query blocks emit edges from their declaring note),
-so a vault navigated by dynamic queries doesn't score as orphaned. `doc-graph-svg.py`
-renders this exact graph, so the two artifacts always agree. Obsidian-vault detection
-(`_vault_detected`) walks the repo subtree, pruning `EXCLUDE_DIRS`, to find a `.obsidian/`
-directory anywhere under `repo_root`, not just at the root - a vault kept as a subdirectory
-(`repo/notes/.obsidian/`) sits below the `git rev-parse --show-toplevel` scan target and was
-previously reported as no vault, silently disabling downstream vault accommodations (#179).
-Pruning `EXCLUDE_DIRS` keeps a vendored or build-artifact `.obsidian/` from tripping a false
-positive. Every doc-to-doc edge carries a `kind`: `link` for markdown links, wikilinks and
-vault query edges, `reference` for a backticked token outside a fence that resolves to an
-existing doc (path tokens via `ownership_parser._extract_path_refs`; exact paths before
-guesses: doc-relative, then a path via `ownership_parser._resolve_ref` or a bare basename
-that names exactly one walked doc). Fences are recognised behind blockquote and list-item
-markers too. References settle in a first pass, before the link
-pass: a `.claude/` doc a reference names joins the graph and is read in turn, so links
-reach it from any doc; an uncited one stays excluded. The headline `orphan_rate` and
-`reachability_pct` count both kinds; `link_only_orphan_rate` / `link_only_reachability_pct`
-report links alone over the same node set, so a doc only a reference brought in counts as
-an orphan there. A reference edge also clears the pair from `missing_xrefs` (#353).
-`directory_breakdown` lists `{path, doc_count, unreachable_count, broken_link_count}`
-per top-level directory (`path` is the first segment; root-level docs key as `.`), over
-the same curated layer as the headline: raw-source and working-notes trees are left out.
-A broken link counts toward the directory of the doc it is written in. Rows are ordered by
-unreachable count, then broken links, then doc count, and capped at
-`MAX_DIRECTORY_BREAKDOWN`; `directory_count` carries the uncapped total. Only an uncut
-list (`len(directory_breakdown) == directory_count`) sums to `doc_count`,
-`len(unreachable)` and `dangling_links`; a cut one sums to less (#365).
-`link_parents` carries one `{path, link_parent, link_entry}` record per node,
-sorted by path, over link edges alone - the same edge set as
-`link_only_reachability_pct`, so a doc only a reference edge brought in has no
-link path. An entry document carries a null `link_parent` and its own path as
-`link_entry`; a doc the walk reached carries the doc that first reached it and
-the entry that walk started from; a doc with no link path carries null for both,
-which is why `link_entry` is on the record at all. `link_parent` is the next hop
-toward an entry, not "who links to me": a doc linked only from an unreachable doc
-has an in-edge but no link path, so it records null for both. Walking
-`link_parent` up from a doc reconstructs the whole strip back to its entry. The
-walk seeds from `entry_points` in their exported byte order, runs each seed to
-exhaustion before the next, takes the frontier and each node's successors in
-byte order, writes once and never re-expands a recorded doc - so a rebuild is
-byte-identical and the earlier entry claims a doc a later one reaches in fewer
-hops. There is no cap and no total: `len(link_parents) == doc_count` is the
-bound, and capping would drop exactly the doc a doc-heavy run flags. That makes
-it the one per-document list on the block, unlike `pagerank`, which is kept off
-`as_dict()` to keep `run-context.json` lean: a record is three paths, about 140
-bytes as written (137 per record over this repository's 113 docs), so a
-5,000-doc vault adds roughly 700 KB. The trade was made because a path strip
-needs the exact doc a run flags, and a rounded float can be dropped where a path
-cannot. The cost lands on readers, not the file: the layer scorer and the report
-writer read `.doc_graph` into model context, so both drop the key with
-`del(.link_parents)`. A new LLM reader of the block does the same;
-`tests/test_plugin_contract.py` fails a shipped single-line `jq` read of the whole
-block that does not. One reader sits outside that guard: `skills/assess/SKILL.md`
-tells the orchestrator to read `run-context.json` before writing the report,
-which takes the whole file, `link_parents` included. Link syntax and the link pass
-live in `doc_links.py`; the SVG's render-side helpers live in `doc_graph_layout.py`.
-
-**`doc_links.py`**
-The link half of `doc_graph.py`, split out to stop that file's growth. Parses
-`[[wikilinks]]` and `[text](relative/path)` links, strips the code spans and fenced
-blocks (backtick or tilde, behind blockquote and list-item markers) that only show link
-syntax, and resolves each target: a wikilink by note name across the vault (a name shared
-by two notes prefers the source's directory and counts as ambiguous), a CommonMark link
-relative to the doc or from the repo root. `harvest_links` adds the `link` edges to the
-graph and returns a `LinkHarvest` of broken links ("ghosts"; a link to an existing
-directory is not one), doc->code links, the ambiguous-wikilink count, and the per-doc
-count of URI-scheme links (`mailto:`, `tel:`, `http:`) that `raw_source.py` reads as the
-machine-extraction fingerprint. Stdlib only and imports no `lib` module, so
-`doc_graph.py` passes its doc and code extension sets in. `doc_graph.py` also reuses
-`strip_fenced_lines` and `INLINE_CODE_RE` for its reference-edge and missing-xref scans.
-Co-changes with `doc_graph.py` (its only caller) and its test `tests/test_doc_links.py`;
-`skills/assess/tests/test_doc_graph.py` covers the same rules end to end.
-
-**`doc_graph_layout.py`**
-Render-side helpers over a built doc graph, used by `doc-graph-svg.py`:
-`radial_shells` orders nodes into concentric shells by link distance from the entry
-points, with unreachable docs chunked into widening outer rings; `classify_node` names a
-node's status (entry, reachable, orphan, island); `group_broken_links` collapses broken
-links into one ghost per missing file, keying markdown targets by their resolved path
-(root-absolute and `../` spellings merge) and wikilinks by bare name. Graph traversal and
-bookkeeping only, no plotting, so it is unit-tested without numpy or matplotlib.
-Stdlib only. Co-changes with `doc-graph-svg.py` and its test
-`tests/test_doc_graph_layout.py`.
-
-**`raw_source.py`**
-Raw-source subtree detection (issue #225). Threshold-based, IO-free classifier:
-given per-doc graph signals (in/out degree + a machine-extraction-link count), it
-identifies maximal directory subtrees that are large, almost entirely
-link-isolated, and carry the machine-extraction fingerprint - a dump of raw,
-machine-extracted source documents (a disclosure / SAR export of converted
-`.msg`/`.pdf` files). `doc_graph.py` gathers the signals from the link graph it
-already builds and excludes the qualifying subtrees from the headline read-side
-metrics (orphan rate, reachability, broken links), reporting them separately so
-the curated-wiki signal isn't drowned. Pure - no `doc_graph` import - so
-`doc_graph.py` owns the graph and consumes this module's verdict. Co-changes with
-`doc_graph.py` (its consumer) and its test `tests/test_raw_source.py`.
-
-Its second classifier, `classify_working_notes_trees` (issue #366), finds
-working-notes trees: at least `WORKING_NOTES_MIN_FILES` docs, most named in a
-small set of sequence families (a date, or a word then an integer that ends the
-name: `plan_07`, `PROJ-123`; a counter followed by a title such as
-`adr-0001-use-postgres`, a dotted version, or a shared word alone like
-`how-to-*` is no family), most with in-degree <= 1, and one or two index docs
-linking to most of the tree (coverage of the tree, not a share of whatever edges
-exist, so one stray link into an unlinked pile does not qualify it) - an agent's
-plans or session logs hung off a backlog index. One invariant bounds the
-exclusion: a doc leaves the headline only if it is itself a positional note (a
-name family, or a member of a deeper tree already accepted) or an index whose
-links go into such notes, one of the top sources of their inbound links rather
-than a page citing one note. The tree is those docs: a subdirectory holding no
-note stays counted whole (a `docs/guides/` of curated pages beside 50 notes in
-`docs/`), and any other curated doc refuses the directory, leaving its deeper
-trees to stand alone (`docs/guide.md` beside `docs/notes/`). `notes/backlog.md`
-over `notes/2025/` and `notes/2026/` is one tree. Subdirectories are decided
-deepest first, and the tree must still pass the three legs on its own. Two
-`.assess/config.toml` keys override the verdict (issue #367), passed in as the
-`force` / `ignore` arguments: every doc under a `working_notes_dirs` directory
-joins a tree at that path whatever its size or fingerprint, and no doc under a
-`working_notes_ignore` directory joins any tree (a misclassified `chapter-01` to
-`chapter-20` series stays counted); ignore wins where they overlap, and an outer
-tree absorbs any tree inside it. Only docs are classified, never
-a `.base` hub. It runs on the headline graph (link and reference edges) after
-the raw pass. `doc_graph.py` excludes these trees too and reports
-`excluded_working_notes_trees`, `working_notes_doc_count`,
-`working_notes_orphan_rate` and `working_notes_broken_links`.
-
-**`vault_queries.py`**
-Static parser for Obsidian dynamic-navigation hubs: `.base` view files and
-`dataview` query blocks. Resolves the folder / tag / frontmatter-field
-predicates it can evaluate from the committed files alone (no running Obsidian) into the
-set of notes a hub surfaces. Pure - no filesystem walk, no `doc_graph` import - so
-`doc_graph.py` owns discovery/excludes and consumes this module's parse + selection. Add
-a fixture-backed test here alongside any predicate change.
-
-**`doc_staleness.py`**
-Doc-staleness metric for Layer 0. Associates each doc with the code it describes via
-nearest-ancestor base-doc rules, computes code churn relative to doc maintenance, and
-emits a signed ratio (high = decaying map). `ratio` is the whole-window ratio
-(`window_ratio`, subject churn over doc edits) capped by `code_churn_since_doc_change`,
-the distinct subject commits authored after the doc's last content change, so a doc is a
-decaying map only while it is behind its subject: one corrected after its subject's last
-change scores 0 however busy the window was, and new churn after the fix raises it again.
-Both `stale_hubs` and the `lying_map` join read this capped `ratio`. The association logic
-reuses `doc_graph`'s code-link edges. For *generated* docs it reads `doc_provenance`
-(per-doc and via the `[[generated]]` config map) and replaces the churn ratio with a
-source-vs-doc verdict. `last_commit_days` and the instruction grader's `freshness_days`
-(via `content_clock`) both read `git_churn.content_commit_clock`, and the skipped bulk
-commits are reported as `bulk_commits_skipped` (newest first, capped) with
-`bulk_commits_skipped_total`. A doc dated by the creation fallback carries
-`last_change_basis: "creation"` and confidence `low`, which keeps it out of the stale-hub
-finding; `creation_date_fallback_count` counts them. The `modularity` block's `base_doc_dir_ratio`
-is code directories holding a base doc over all code directories; a base doc in a
-directory with no code (`docs/`, `agents/`) counts in neither, so the ratio stays
-within 0-1 (tests: `tests/test_doc_modularity.py`).
-
-**`doc_provenance.py`**
-Provenance-aware staleness for generated docs (issue #178). Parses a doc's YAML
-frontmatter `source:` / `generated_by:` (no YAML dependency - a minimal stdlib parser),
-resolves the `[[generated]]` folder->source config mapping, and computes `source_newer`
-(is any declared source's last change - git commit time, else mtime - more recent than
-the doc?). `doc_staleness.py` carries that verdict and `doc_complexity_join.py` signs
-freshness from it, so an accurate generated doc is never a `lying_map`. Co-changes with
-`doc_staleness.py` (its consumer) and its test `tests/test_doc_provenance.py`.
-
-**`doc_complexity_join.py`**
-Signal C: crosses the complexity treemap against doc staleness to produce a signed
-`doc_value` per unit. Positive = the doc relieves load on the agent's context window;
-negative = the doc is a lying map over complex code (worse than no doc). The join
-multiplies complexity by a signed freshness score so trivial code generates near-zero
-signal regardless of doc state. When a doc carries a `doc_provenance` verdict, freshness
-comes from the source-vs-doc comparison (a direct, high-confidence signal that bypasses
-the churn-ratio confidence guards) instead of the ratio.
-
-### Ownership and structure drift
-
-**`ownership_parser.py`**
-Parse half for Layer 0 structure-drift. Ownership is *declared* in two places an LLM
-contributor reads as authoritative boundaries: a GitHub `CODEOWNERS` (glob -> owner,
-honoured at the root, `.github/`, or `docs/` by GitHub's precedence) and a
-boundary-declaring `ARCHITECTURE.md` / `DESIGN.md` - or a seam-mapping `README.md`
-admitted only when its prose carries the ownership/seam vocabulary, so a generic project
-README is skipped. `parse_codeowners` resolves each glob against the git-tracked,
-non-excluded file set into `{glob_pattern: {matched_files}}`; `parse_architecture_md`
-sections each doc by markdown header and attributes the path references in a section's
-body (read from inline code, wikilinks, and bare prose paths) to the module the header
-names, keyed `<doc>::<header>` so two docs declaring the same section don't collide, and
-keeping only references that resolve to real files. `find_empty_globs` flags the CODEOWNERS
-patterns that match zero tracked files - the cheapest drift, a boundary the filesystem has
-left behind - and `parse_ownership` runs both with the module-shape degradation contract
-(`available: False`, reason `"no ownership map"` when neither map exists). It mirrors
-`doc_graph.py` deliberately: the same `EXCLUDE_DIRS` / `is_excluded_path` resolution and
-`tracked_files` filtering, the same honest-degrade-over-crash shape, every collection
-sorted at the boundary for byte-identical output. The one inversion is that it *reads*
-inline-code path spans (a path written as code is the boundary declaration we want) where
-the doc graph strips them. This is the parsing foundation the structure-drift signals
-consume; it owns no drift logic itself.
-
-**`structure_drift.py`**
-The Layer 0 structure-drift signal, built entirely on `ownership_parser`'s parse + resolve
-primitives (it re-implements no parsing). A declaration is a self-description under no
-pressure to stay true: a directory is renamed, a module's files scatter, a pattern is
-typo'd - and the map becomes a *lying map of ownership*, the same defect as a stale doc
-(behaviour) or an aged TODO (intent). **Tier 0** - `detect_path_existence_drift()` - is the
-zero-threshold cut: the enumerate-both-sides shape `doc_graph.py` uses for broken links,
-where side A is every declared boundary (CODEOWNERS globs + architecture-doc path
-references) and side B the tracked, non-excluded file set, and the finding is the
-declarations whose match set is empty. Binary, no statistics; a pattern matching only
-excluded files counts as empty (the excludes are not part of the navigable repo). It emits
-a JSON-serialisable `structure_drift` run-context block (`empty_ownership_patterns`, a
-coverage ratio, and legacy-shape `empty_globs` mirrors for the orchestrator's
-enumerate-both-sides view), degrades to `available: False` reason `"no ownership map"`, and
-sorts every list by `(pattern, declared_in)`. **Tier 1** - `detect_grouping_disagreement()` -
-is the next cut up: not "does the boundary still match any file?" but "do the files a
-boundary groups still belong together?". Three lenses each induce a grouping - the declared
-one (an owner / architecture module groups its files), the static one (an import-graph
-community groups co-dependent modules), and the historical one (files that keep co-changing).
-A grouping is reported as its **co-membership equivalence relation** over canonical file-pairs
-`(min(a, b), max(a, b))`, so disagreement is set algebra over pairs and **invariant to
-community relabeling by construction** - relabel or reorder the groups and nothing changes,
-because the relation carries pairs, never labels. The six metrics are set differences /
-intersections of the three relations (human-vs-static splits/fuses, human-vs-cochange, and
-the two agreement sets). Known-good architectural seams (the lib<->tests and standalone-build
-<->skills seams documented above) are an allowlist subtracted from the *denominator* - correct
-by construction, a seam can only suppress an owned boundary, never manufacture drift. Tier 1
-degrades to `available: False` reason `"no ownership map"` and emits its own `tier_1_available`
-field. `keyhole_signals.py` orchestrates Tier 1 (feeding it the behaviour block's already-parsed
-co-change pairs) and folds the hidden-seam direction (`human_split_but_cochange`) into the
-existing `hidden_coupling` finding - a recurring directory pair, not the version hot-file's
-repo-wide couplings; `assess_core.py` serialises the Tier 0 + Tier 1 result into the
-`structure_drift` run-context block. Co-changes with `ownership_parser.py` (its parse foundation),
-`structure_graph.py` and `change_coupling.py` (the static and historical lenses it consumes),
-`keyhole_signals.py` / `assess_core.py` (its orchestrator and serialiser), and its test
-`tests/test_structure_drift.py`.
-
-### Signal integration
-
-**`context_blocks.py`**
-Serialises scan results into run-context blocks for `build_run_context`, each
-degrading to an explicit unavailable block rather than a false negative.
-`accretion_block` keeps the accretion files already in the top complexity/size band,
-worst first, capped at `MAX_ACCRETION_FILES` (12); `accretion_lookup` gives the hotspot
-pages a per-path view of the same scan. `excluded_generated` and `generated_exclusion`
-read the stats file's generated-file exclusions. `attach_structure_drift` runs the Tier
-0 ownership check (`structure_drift.detect_path_existence_drift`) and joins it with the
-Tier 1 counts `keyhole_signals` computed, omitting the block when no ownership map
-exists. `build_stale_hubs` joins doc-graph PageRank with doc staleness (low-confidence
-baseline entries rank at half weight). `attach_liveness_blocks`,
-`coverage_report_block`, `attach_keyhole_blocks` and `attach_exclusion_disclosures`
-copy the liveness, coverage, keyhole and exclusion-disclosure blocks into the context.
-Runs no scan of its own besides Tier 0. Tests: `tests/test_context_blocks.py`.
-
-**`scan_registry.py`**
-The declared table of run-context scans and the loop that runs it. A `ScanSpec` names
-the run-context `key`, the callable, the names it `reads` (passed positionally: a
-core-provided input from `PROVIDED_INPUTS`, or the key of an earlier spec), the
-`stage` of `build_run_context` it runs at, and whether it degrades. `run_scans`
-routes every degrading spec through `safe`, which turns any exception into
-`{"available": False, "reason": ...}` so one broken scan never stops the run; a spec
-opts out only with a `gate_reason`. `validate` runs at import and raises
-`ScanRegistryError` on a duplicate key, an unknown stage, a read that nothing
-provides, a read of a key produced at a later stage, or a callable that cannot take
-its declared reads, so a mis-declared scan fails
-before any run. `run_scans` resolves reads outside the wrapper: an input the core did
-not pass raises `ScanRegistryError` and stops the run, while a failure inside the scan
-degrades. `stage` exists to keep
-`run-context.json` key order unchanged while scans migrate here; it goes when the
-hand-wired assignments between the stages are gone. Currently registered:
-`agent_ops`, `config_drift`, `review_reality`, `gate_cost_estimate`,
-`instruction_claims`, `claude_config`, `nested_instructions`, `agent_harness`,
-`agent_environment`. Besides
-`repo_root` and
-`instruction_files`, the core provides `scope` (the absolute `--scope` path, or
-None) and `excludes` (the `(dirs, patterns)` pair from `.assess/config.toml`).
-
-**`run_context_types.py`**
-`TypedDict` shapes for run-context records a second `lib/` module builds or reads
-(broken links, doc-to-code edges, dead-code candidates, source trees, the raw-source
-and working-notes classifier signals, bulk commits, co-change pairs, B3 coupling rows,
-the keyhole blocks, derived findings and attention rows that `context_blocks` and
-`mutation_refresh` read back from `keyhole_signals`, and the `test_pressure` block),
-plus the other row shapes of the blocks those belong to: the `doc_graph`, `dead_code`,
-keyhole and `test_pressure` blocks keep all their rows here. The orchestrators' file
-shapes live here too, so those scripts stay under their file-size ceilings: the stats
-sidecar rows and blocks `complexity-treemap.py` writes, and the `finalize-input.json`
-and action-lifecycle shapes `assess_finalize.py` reads. `JsonDict` (`dict[str, Any]`)
-names a block whose keys are genuinely dynamic. Any other shape stays in the module
-that builds it. Annotations only: no runtime behaviour, so the serialised run-context
-is unchanged. mypy runs with `disallow_any_generics` on for every script
-(`pyproject.toml` `[tool.mypy]`), so a bare `dict` fails the gate.
-
-**`keyhole_signals.py`** *(co-change hotspot)*
-Integration barrier between the individual signal modules and `assess_core`. Derives
-the per-directory containment view from the commit-file sets the orchestrator parses
-once and passes in, then assembles all five run-context blocks from the upstream signal
-outputs. Emits the named derived findings as a fixed-order structured array (the single
-source of order is `FINDING_ORDER`): `hidden_coupling`, `lying_map`,
-`unexplained_complexity`, `untrusted_hotspot`, `self_referential_tests`,
-`unactioned_intent`, `accretion_ratchet`, `orphaned_understanding`,
-`candidate_dead_weight`, `override_contradicts_signals` (archetype marker disagrees with
-the deterministic signals - fed the `archetype` block), and the one positive
-`refactor_boundary` last. After assembly `apply_config_excludes` drops any finding path a
-user config exclude (`exclude_dirs`/`exclude_patterns`) covers - the git-log-derived
-findings never saw the scan-level filter - and returns the dropped paths as
-`excluded_finding_paths` so `assess_core` can serialise the `excluded_by_config`
-disclosure (a suppressed finding is counted and named, never silently vanished).
-`exclude_archive_from_attention` then builds the attention list with any path under an
-`archive/`, `archived/` or `attic/` directory left out (so it never becomes a prescribed
-action) and returns those paths as `archived_finding_paths` for the `excluded_as_archive`
-disclosure; the findings themselves still name them. Rows of equal score are ordered by
-`attention_tie_break` (an `AttentionTieBreak` built from data the run already holds):
-`top_hotspots` members first in hotspot rank order, then descending severity (the highest
-`promissory_markers.top_offenders[].severity` for an `unactioned_intent` file, divided by
-the run's highest so it shares the 0-1 scale of `1 - containment_ratio` for a
-`hidden_coupling` directory; neither finding type outranks the other by scale alone),
-then path. `is_attention_low_signal` marks the list low-signal when its top score is 1
-(no row lands in two negative findings; `False` for an empty list), and `integrate` then
-caps `prescribed_actions` at the rank-1 row instead of three; the flag is serialised as the
-run-context `attention_low_signal`. Before either filter, the commit
-sets are folded through the rename map (so a renamed directory's history lands on its
-current name), and `prune_missing_finding_paths` drops any `hidden_coupling` or
-`refactor_boundary` path absent from the working tree, returning them as
-`pruned_finding_paths` for the run-context block of that name (`paths`, `count`). The
-prune stands down when the rename map is incomplete, since an unfolded old path is not
-evidence of a deletion, and `rename_map_complete` carries that state into the block so
-the report can say renames were not read. Each
-block build is wrapped in a catch-all so one signal's failure degrades that block to
-`available: False` rather than crashing the run. `render_findings_markdown` renders at most
-`MAX_FINDING_PATHS_RENDERED` paths per finding and `MAX_ATTENTION_ROWS_RENDERED`
-attention rows, and discloses any cut with an italic omission row naming the
-`run-context.json` key that holds the rest (#440). It also runs `structure_drift.py`'s Tier 1
-grouping disagreement (fed the behaviour block's co-change pairs so no second git-log parse
-happens) and folds its hidden-seam direction into the `hidden_coupling` finding, returning the
-Tier 1 result for `assess_core` to serialise into the `structure_drift` run-context block - so
-structure-drift findings flow through this barrier rather than being assembled in the orchestrator.
-`integrate` itself only sequences named steps: `_prepare_commit_sets` (parse, rename-fold,
-scope), `_integrate_blocks` (the four `_safe_block` builds), one `_*_paths` helper per finding
-that needs more than a list comprehension, `_finding_path_inputs` (the `assemble_findings`
-input, with the degenerate-churn gate on `_CHURN_DERIVED_FINDINGS`) and `_filter_findings`
-(prune, then config excludes). A new finding adds a helper and a key there, not a branch in
-`integrate`; the C901 gate keeps each step under ccn 15. The attention list and every
-product rendered from the findings (`findings_markdown`, `keyhole_summary`,
-`attention_low_signal`, `prescribed_actions`, `archived_finding_paths`) come from one
-function, `finding_products`, which `mutation_refresh.py` calls too.
-
-**`untrusted_hotspot.py`**
-The E1 trust axis, a leaf module. `find_untrusted_hotspots` crosses the complexity
-`top_hotspots` with the per-file mutation survivor density in `test_pressure.per_file`
-and returns the hotspots at or over `DEFAULT_SURVIVOR_DENSITY_THRESHOLD` (0.3);
-`untrusted_hotspot_paths` wraps it so a malformed block degrades to `[]`. Silent without
-per-file mutation data, so the default read-only run never fires it. `keyhole_signals`
-re-exports `find_untrusted_hotspots` and `DEFAULT_SURVIVOR_DENSITY_THRESHOLD`. Tests: `tests/test_keyhole_untrusted_hotspot.py` (E1 cases) and
-`tests/test_mutation_refresh.py`.
-
-**`mutation_cap.py`**
-The run-context `test_pressure` block shape and the Layer 6 cap derived from it.
-`normalize_test_pressure` passes a well-formed `scan_test_pressure` result through and
-turns a failed or malformed one into an explicit `available: False` block with a null
-`mutation_config_present` and empty `cheap_heuristics` buckets, so a failed scan never
-reads as "no mutation setup". `mutation_not_run_cap` sets `applies` unless the block
-claims `mutation_run` *and* carries at least one parsed record in `per_file` (#317);
-while it applies, Layer 6 is capped at Partial and must carry
-`MUTATION_NOT_RUN_ANNOTATION`. Its `partial` flag is set when mutation ran but every
-`mutation_groups` entry with records is `partial` (stopped at the budget); `applies`
-stays False, and Layer 6 is still held at Partial with `MUTATION_PARTIAL_ANNOTATION`.
-One complete group lifts the hold. `layer6_cap_violation` turns the cap into the
-refusal `assess_finalize` raises. Both the default run and
-`assess_core --opt-in-mutation` call it, so the two write one shape. Tests:
-`tests/test_mutation_cap.py`, `tests/test_mutation_cap_partial.py`, `tests/test_assess_core.py`
-(opt-in pass).
-
-**`mutation_refresh.py`**
-Rebuilds the keyhole products that read `test_pressure` after the opt-in mutation pass
-(`assess_core --opt-in-mutation`), which otherwise rewrote only `test_pressure` and left
-E1 unable to fire in a real run. `refresh_mutation_findings` recomputes
-`untrusted_hotspot` through `untrusted_hotspot_paths` and `apply_config_excludes`, keeps
-every other finding and its action as stored (none of them reads `test_pressure`),
-reassembles in `FINDING_ORDER` through `assemble_findings`, then rewrites
-`derived_findings`, the `finding_products` keys and `excluded_as_archive`, and rebuilds
-`excluded_by_config` with the config-excluded E1 paths, recording the ones a pass added
-under `added_by_mutation_pass` so a later pass that no longer suppresses them takes them
-back out. Only `untrusted_hotspot` is inserted when an older run-context lacks it.
-A run-context with no `derived_findings` list is left untouched (returns `False`).
-`assess_core` hands it this run's `complexity-stats.json` (the scoped one under
-`--scope`) and the excludes from `recorded_excludes` (the `excluded_by_config` dirs
-and patterns the default run applied and disclosed, or `load_excludes` when the
-block is absent), then rewrites `badge.json` through `badge.write_findings_badge`. Tests:
-`tests/test_mutation_refresh.py`.
-
-The behaviour block exports the co-change pairs twice, at two scales. `change_coupling_pairs`
-is the repository-wide list, cut to `MAX_COUPLING_PAIRS` (100), and `change_coupling_pairs_total`
-beside it is the count *before* that cut, so a consumer can tell a complete list from a
-truncated one; the total is present and `0` on the unavailable path (no commit file-sets), never
-absent. Each `hidden_coupling` finding then carries its own `coupled_pairs` (at most
-`MAX_FINDING_COUPLED_PAIRS`, 5) and `coupled_pairs_total`. The per-finding candidates are the
-**full**, uncapped pair list: a directory's only coupling can rank below 100 repository-wide, and
-selecting from the already-capped list would drop exactly the pair the finding exists to explain.
-A pair belongs to a finding whose `path` is `D` when **exactly one** of `file_a` and `file_b` is
-inside `D`, a file being inside when it begins with `D + "/"` - a path-component test, so `src/app`
-does not claim `src/app2/x.py`. The finding reports commits bleeding across `D`'s boundary, and
-only a crossing pair is evidence of that: a pair wholly inside `D` is cohesion, and a pair wholly
-outside is about somewhere else. The exclusion matters most on an ancestor directory, where the
-internal seams of its own subtree carry the highest counts and would otherwise fill all five
-slots. The order is the repository-wide list's own (count descending, then path). The candidates
-are only pairs `change_coupling_pairs` reports: at least 3 co-changes (`min_support`), counted only
-in commits of at most 50 files (`MAX_COMMIT_FILES_FOR_COUPLING`), while larger commits still count
-toward the containment figure that flagged the directory. So `coupled_pairs_total: 0` means no
-crossing pair reached that floor, not that nothing co-changes with the directory. Selection is one
-pass over the pairs, filing each under the directories that hold exactly one of its files, so the
-cost grows with the pair count rather than with pairs times findings. Both keys are always written, so a
-finding with no matching pair reads as "none recorded" rather than "field absent";
-`hidden_coupling_findings` and `static_history_disagreement` share their record objects, so the
-keys appear on the hidden-coupling entries of both lists and on no other disagreement entry.
-
-**`coupling_analysis.py`**
-B3 static-vs-historical disagreement cross: compares the import-graph view
-(`structure_graph`) against the commit-history view (`change_coupling`) to surface
-hidden coupling (looks modular, bleeds historically), bleeding modules (no static graph
-available), and refactor boundaries (high containment + low external coupling, a safe
-zone for keyhole edits). Looks-coupled-but-never-co-changes is suppressed - the static
-graph already surfaces it.
-
-**`gap_actions.py`**
-Builds the run-context `gap_actions` list: Top 3 candidates for the slots
-`prescribed_actions` leaves free, read from two blocks `assess_core` already holds. Each
-entry is `{signal, action, paths}`. A `coverage_report` entry fires when no coverage
-report was found in a repo whose archetype is `software` and names up to three
-`top_hotspots` to measure, skipping `archive/`, `archived/` and `attic/` paths (via
-`keyhole_signals.is_archive_path`); it is silent on a knowledge base (test layers N/A)
-and when no hotspot remains, and when it fires it comes first.
-A `doc_graph` entry fires when `reachability_pct` is below `REACHABILITY_FLOOR` (0.5, with
-its rationale beside it) and names up to ten unreachable docs. A repo with no markdown
-reports reachability 0.0, but nothing is unreachable there, so no `doc_graph` entry fires.
-`[]` when neither fires. There is no lint complexity-rule gap: the core has no detector
-for it, and the layer scorer owns that check.
-
-**`understanding_analysis.py`**
-Signals B4 + D2. Per module: human anchor (has a confirmed human authored it?), intent
-source (is there an externalised spec/doc?), authorship class, and the velocity clock
-(days since the last comprehension event - a human-authored commit - rather than
-calendar age). Primary finding: orphaned understanding - high complexity with no human
-anchor and no externalised spec. Reuses `change_coupling.authorship_analysis` so the
-conservative agent/human classification is defined one way.
-
-### Configuration
-
-**`run_scope.py`**
-`resolve_scope` turns a `--scope` argument into the absolute path, the repo-relative
-path and the artifact-directory slug, raising `ValueError` for a missing or
-outside-repo path; a whole-repo run returns `(None, None, "")`. `assess_dir_for` names
-`.assess/` or `.assess/<slug>/`, and `load_current_stats` reads that directory's
-`complexity-stats.json`, or an empty snapshot when none was written. Tests:
-`tests/test_scope.py`.
-
-**`assess_config.py`**
-Reads the optional per-repo `.assess/config.toml`: `exclude_dirs` / `exclude_patterns`
-(the same two lists feed every scan - heatmap, doc graph, staleness, liveness - so
-exclusion is consistent), the `[gate]` and `[structure]` sections, and the `[[generated]]`
-folder->source provenance map (issue #178) consumed by `doc_provenance.py`, and the
-`working_notes_dirs` / `working_notes_ignore` directory lists (issue #367), which
-`load_working_notes_config` returns as a typed `WorkingNotesConfig` pair for both
-`assess_core.py` and `doc-graph-svg.py`. `resolve_excludes`
-is the single shared path that combines config excludes with CLI `--exclude`; both the treemap
-CLI and `doc-graph-svg.py` call it, so every artifact computes over the identical doc/code set.
-Degrades silently on missing or malformed config rather than blocking the run.
-
-**`decline_markers.py`**
-Reads the `.assess/.no-<tool>` markers that record a permanent decline of an optional
-tool (`scc`, a dead-code linter, or the `mutmut` / `stryker` mutation pass). Markers
-are JSON carrying `declined_by` / `declined_at` / `plugin_version` / optional `reason`;
-a legacy empty `touch`-ed marker is still honoured as a decline, with no provenance.
-A marker written under an older plugin *major* carries `reoffer: True`, and
-`build_decline_block` returns the run-context `decline_markers` block: the per-marker
-provenance, `reoffer_mutation` (true only for a stale mutation-tool decline, the
-SKILL.md Step 2d re-offer flag), and one-line `disclosures` so an active decline is
-never invisible in the report. Legacy markers have no version and are never
-re-offered. Pure stdlib; never raises. Called by `assess_core.py`.
-
-**`interactivity.py`**
-Decides whether a run may prompt a human. Interactive is the default; the run is
-non-interactive only on an explicit signal - the orchestrator's `--non-interactive`
-flag, `ASSESS_NON_INTERACTIVE`, or `CI` set in the environment. `isatty()` is
-deliberately not consulted: the core always runs as a tool subprocess with no
-controlling terminal. `build_offers_block` returns the run-context `interactive` flag
-and `offers` list - empty when interactive (the orchestrator asks live), otherwise
-every type in `OFFER_TYPES` recorded as `skipped`, so a headless run completes with
-no prompts and an audit trail. Pure stdlib, no side effects. Called by
-`assess_core.py`; the consent contract is in `references/consent-lifecycle.md`.
-
-### Output and formatting
-
-**`artifact_schema.py`**
-`ARTIFACT_SCHEMA_VERSION`, the run_id provenance schema stamped on every artifact a run
-writes (run-context.json, the badge, the wiki pages); the version history is in the
-module comment. `complexity-treemap.py` carries a copy that
-`tests/test_complexity_treemap.py` holds equal to it.
-
-**`run_wiki.py`**
-Writes this run's wiki through `wiki_writer`: `write_run_wiki` writes a page per current
-top hotspot (status from the stats diff, first-flagged date, the `Has test file` row
-from `_has_sibling_test`, marker debt and accretion in the briefing), retires orphan and
-excluded-before-finalize pages, adds graduated hotspots to `index.md` with their current
-metrics, saves `first-flagged.json`, replaces a superseded unfinalized log entry and
-appends this run's, then verifies the log chain. It returns a `RunWiki` (the test index
-it built, the retired and dropped paths, the chain verdict) for `build_run_context` to
-copy into run-context.json. Tests: `tests/test_run_wiki.py`,
-`tests/test_sibling_tests.py`, `tests/test_log_supersede.py`.
-
-**`wiki_state.py`**
-The wiki state carried between runs. `load_first_flagged` / `save_first_flagged` read and
-write `first-flagged.json`, and `rekey_first_flagged` moves a renamed file's date to its
-current path, keeping the earlier date on a collision. `same_measurement_prior_run`
-finds the previous run-context when this run measures the same commit on the same day;
-`excluded_after_unfinalized_run` and `retire_excluded_unfinalized` handle the files only
-a never-finalized superseded run flagged and config now excludes (#356);
-`sweep_superseded_history` and `drop_superseded_log_entry` remove that run's history
-rows and log entry (#355, #421). Tests: `tests/test_wiki_state.py`,
-`tests/test_run_wiki.py` (index rows), `tests/test_log_supersede.py`.
-
-**`wiki_writer.py`**
-Renders and writes the `.assess/` wiki files (`index.md`, `log.md`,
-`hotspots/*.md`) from string templates. No LLM calls. Pure string formatting + file IO.
-An optional `run_id`/`schema_version` prepends a non-rendering HTML-comment
-provenance stamp to each file (omitted -> byte-identical legacy output).
-Both persistent pages compound across runs rather than reflecting only the latest
-one. `write_hotspot_page` reads the page's existing history table
-(`parse_history_rows`, which reads pre-`Run`-column five-cell rows with `-` as the
-run) and `merge_history_rows` appends this run's row, ordered by date, replacing
-only a row with the same run date and short run id. Before the pages are
-rewritten, `sweep_superseded_history_rows` removes a superseded, never-finalized
-run's row from every page on disk, including files this run does not rank, matching
-the log entry the core drops (#421). The page labels its `ccn` the file aggregate and
-adds a `Worst function` row only when the sidecar's `max_fn_ccn` / `max_fn_name` are
-set (#423). `format_ccn` renders integral sidecar floats as integers; the worst
-function is shown unclamped, with a note when it exceeds the aggregate (a Dart file's
-aggregate is scc's, its worst function the Dart scanner's), and a `|` in its name is
-escaped. `write_index` seeds from the prior `index.md` rows (`parse_index_rows`)
-and from every hotspot page on disk (`read_hotspot_page_entries`), then
-`merge_index_entries` lets this run's entries win per path: a path the run did not
-rank keeps its last known row but renders `graduated` (it is not a hotspot this
-run, whatever live status its page last carried), a carried row whose page is
-retired takes the retired status, and no row is kept for a path excluded before
-finalize (its page's status, or the core's `never_assessed` list) or now excluded
-as generated (the core's `excluded_as_generated` predicate) (#420). The
-`merge_index_entries` docstring lists each reason a path can be absent and the row
-it gets.
-Also guards wiki integrity: `prune_orphan_hotspots(assess_dir, repo_root)` stamps
-any hotspot page whose source file left the tree as `retired - file deleted`
-(history preserved, no active page lies about a live file), and
-`retire_excluded_hotspots(assess_dir, paths)` stamps `retired - excluded before
-finalize` on the pages of files the core found first flagged only by a superseded,
-never-finalized run and now excluded by `.assess/config.toml`, returning the paths
-it retired and those whose page had no status token to stamp. Every retired status
-begins `retired`; `is_retired_status` is the one predicate for that, used by the
-pruner (which skips any retired page) and the orphan-invariant tests; `append_log_entry`
-chains each `log.md` entry with a `<!-- chain:<hash> -->` marker and
-`verify_log_chain(assess_dir)` returns `(valid, broken_at_entry)` so a later edit
-of a prior entry is detected and disclosed. The tool's own edits go through
-`rewrite_log_entry(assess_dir, index, new_content)`, which re-chains the entry and
-every later one (stopping at an entry that was already broken); `find_log_entry`,
-`read_log_entries` and `log_entry_is_unfinalized` (placeholder `(LLM fills in)`)
-address entries by their `assess:run_id` stamp, and
-`supersede_unfinalized_log_entry` drops a same-date, same-commit run's unfilled
-last entry before the core appends its own (`last_log_entry_is_unfinalized_run` is
-the condition it acts under, which the core also reads before writing the wiki); it and `--drop-entry` act only on an
-entry that starts with its own stamp (`log_entry_owns_span`), never on a span that
-also holds pre-chain history. Both are additive and back-compat -
-a legacy wiki (no markers, live files) is untouched and reads valid.
-
-**`treemap_render.py`**
-Shared treemap layout and SVG primitives for the code heatmap and the doc-staleness
-heatmap. Pulls `matplotlib`, `squarify`, and `numpy`. Must not be imported by the
-deterministic core (which runs with `networkx` alone) - only by the treemap scripts.
-Also holds `plural(n, singular)`, the count-agreement helper both SVG renderers use
-for generated text ("1 island", "9 islands").
-
-**`ci_workflow.py`**
-Renders the frozen-harness GitHub Action from `templates/assess-gate.yml.template`
-using `string.Template`. Bakes in the toolchain discovered during the current run so
-the workflow is a reproducible contract, not a norm. The emitted workflow pins its
-supply chain (actions to commit SHAs, tools to exact releases) and degrades infra
-failures - toolkit fetch, tool installs, uv setup - to a skip notice so the gate's
-warn-only contract survives a flaky network or a missing tag. `paths` / `paths_ignore`
-render as lists under `on.pull_request`; `find_path_filtered_workflow` line-scans the
-repo's other workflows for a `paths:` / `paths-ignore:` key under a `pull_request`
-trigger or a `dorny/paths-filter` step,
-which is when the CLI applies `DEFAULT_PATHS_IGNORE` (`**/*.md`, `.assess/**`).
-
-**`diff_reliability.py`**
-Decides whether the cross-run diff can be trusted. `compute_diff_reliability` returns
-`(diff_reliable, diff_version_note, diff_trend_reset)`: a first run is reliable; a
-missing or unparseable plugin version, a changed stats schema or a MAJOR plugin bump
-voids the diff (MAJOR also resets the trend); a MINOR/PATCH bump keeps it armed unless a
-complexity backend's version moved (`stats_tool_versions` reads the `<tool>_version`
-stamps, skipping `_NON_TOOL_VERSION_KEYS`). `prior_stamps` reads the prior snapshot's
-plugin and schema versions. Stdlib only. Tests: `tests/test_diff_reliability.py`,
-`tests/test_complexity_treemap.py`.
-
-**`stats_diff.py`**
-Compares current complexity stats against a prior run and classifies hotspot
-transitions: graduated (was in top list, now absent), regressed, restructured, new,
-and persistent. Pure set operations + arithmetic, no LLM.
-
-Regression keys on the worst single function (`max_fn_ccn`), not the file's `ccn`,
-because `ccn` is a sum over functions: extracting helpers raises it while the worst
-function falls (`assess_core.py` went 238 -> 249 summed, 51 -> 12 worst). The rule:
-
-| Worst function (`max_fn_ccn_delta`) | Aggregate (`ccn` up, or >50 LOC across >2 commits) | Status |
+| Module | Reference | What it covers |
 |---|---|---|
-| rose | any | regressed |
-| fell, by at least the `ccn` rise | worsened | restructured |
-| fell, by less than the `ccn` rise | worsened | regressed |
-| fell | not worsened | persistent |
-| flat, or null (scc / older sidecar) | worsened | regressed |
-| flat, or null | not worsened | persistent |
+| `lib.ci.api_compat` | [api_compat.md](docs/api_compat.md) | API compatibility tools CI runs, export-pinning tests, the declared-only list and the known limits |
+| `lib.ci.check_command` | [check_command.md](docs/check_command.md) | Whether a command line runs tests, lint or a type check |
+| `lib.ci.ci_includes` | [ci_includes.md](docs/ci_includes.md) | GitLab CI `include:` items, `extends:` parents and the merged configuration view |
+| `lib.ci.ci_model_jobs` | [ci_model_jobs.md](docs/ci_model_jobs.md) | CI jobs that call a model, and the block they produce |
+| `lib.ci.docs_kept_true` | [docs_kept_true.md](docs/docs_kept_true.md) | CI checks that keep docs and generated files true, and their limits |
+| `lib.ci.repo_guards` | [repo_guards.md](docs/repo_guards.md) | Ratchets and repo-owned guards CI runs, their tests, and their limits |
+| `lib.docs.doc_graph` | [doc_graph.md](docs/doc_graph.md) | The doc link graph: orphans, reachability, entry points and link parents |
+| `lib.docs.doc_staleness` | [doc_staleness.md](docs/doc_staleness.md) | Doc ownership and churn, provenance, bulk commits, shallow clones and the summary counts |
+| `lib.keyhole.keyhole_signals` | [keyhole_signals.md](docs/keyhole_signals.md) | How the signal modules become the five run-context blocks and the named findings |
+| `lib.keyhole.liveness_scan` | [liveness_scan.md](docs/liveness_scan.md) | The dead-code, test and runtime inputs to liveness |
+| `lib.keyhole.promissory_markers` | [promissory_markers.md](docs/promissory_markers.md) | TODO, deprecation, lint-suppression and disabled-test markers |
+| `lib.scoring.levels` | [levels.md](docs/levels.md) | Loading a maturity model and evaluating it from signals |
+| `lib.manifest.check_manifest` | [check_manifest.md](docs/check_manifest.md) | The check manifest loader and its schema |
+| `lib.testing.coverage_gate` | [coverage_gate.md](docs/coverage_gate.md) | Whether a line-coverage threshold is configured |
+| `lib.report.wiki_writer` | [wiki_writer.md](docs/wiki_writer.md) | Writing the `.assess/` wiki pages |
 
-Flat-worst with a rising sum stays regressed on purpose: a new function added beside
-an unchanged worst one is accretion, not restructuring. The bound on `restructured`
-closes the same loophole from the other side: an extraction raises the sum by about
-+1 per helper, far less than the worst function falls, so trimming the worst 16 -> 15
-while adding +100 of new functions still regresses. `restructured` never reaches
-`diff_detail.regressed`, so `assess_gate.py`'s `fail_on_regression` does not fire on
-a helper extraction.
-
-### Scoring
-
-**`instruction_files.py`**
-Finds and grades the instruction files at `INSTRUCTION_FILE_PATHS` through
-`agent_instructions_grader`. `grade_instruction_files` grades each committed file with
-its content-clock freshness, lets an alias (a symlink or thin stub pointing at a
-canonical file) inherit the target's grade, and returns the untracked and dangling
-files, the skills-directory info and the redacted sensitive-content findings alongside
-the best grade (`None` when no committed file exists, distinct from `F`).
-`broken_instruction_refs` adds doc links to a missing instruction file;
-`detect_ancestor_instructions` names the ancestor and global files a clone never sees
-(#57); `instruction_file_size` feeds the bloat signal. Each graded entry carries the
-grader's `findings` (unresolved commands, stale paths and symbols), graded against an
-`instruction_content.RepoContext`; `grade_instruction_files` and `nested_instruction_surface`
-each build one from the same tree. Tests:
-`tests/test_instruction_files.py`, `tests/test_doc_staleness.py`.
-`nested_instruction_surface(repo_root, excludes)` builds the `nested_instructions`
-block from `instruction_discovery` with the same tracked set, clock and skills
-detection, and runs from the `scan_registry` table.
-
-**`instruction_discovery.py`**
-Finds the instruction files agent tools load below the root or through path-scoped
-rules (#511), no model: nested `CLAUDE.md` / `AGENTS.md` / `AGENTS.override.md` /
-`GEMINI.md` (and `.claude/CLAUDE.md`), `.claude/rules/**/*.md` (`paths`),
-`.github/instructions/**/*.instructions.md` (`applyTo`) and `.cursor/rules/**/*.mdc`
-(`globs`, `alwaysApply`). One pruned walk honours the built-in excludes (minus
-`.claude`, where rules live) and `.assess/config.toml`; only tracked files count.
-Each file not already graded at an `INSTRUCTION_FILE_PATHS` location gets a
-`grade_instructions` entry with its scope (`directory`, `globs`, `always_loaded`).
-Findings: `dead_glob` (a rule, not always loaded, none of whose scope patterns
-matches a tracked file or names a directory on disk; a nested rule's patterns are
-also tried relative to its own directory), `ignored_cursor_md`, `claude_shadows_agents`
-(a directory's `CLAUDE.md` differs from its `AGENTS.md` and does not import it) and
-`repeats_parent` (at least half of a nested file's distinct lines, over five or
-more, copy the nearest ancestor's). Files and findings are capped with `_total`
-counts. Tests: `tests/test_instruction_discovery.py`.
-
-**`instruction_budget.py`**
-The always-loaded instruction text per tool for the root context, in lines, words,
-bytes and estimated tokens (4 characters per token, as the treemap). Claude Code:
-the root `CLAUDE.md` and `.claude/CLAUDE.md` (else the root `AGENTS.md`), their
-`@imports` resolved relative to the importing file (outside code, four hops,
-cycle-guarded, tracked files inside the repo only; the rest listed in
-`skipped_imports`), and root `.claude/rules` files with no `paths`. Codex: the
-root `AGENTS.override.md` or `AGENTS.md` against 32 KiB, plus the heaviest
-root-down chain (`deepest_chain`). Tests: `tests/test_instruction_budget.py`.
-
-**`instruction_globs.py`**
-The scope frontmatter line parser (`paths`, `applyTo`, `globs`, `alwaysApply`; no
-YAML dependency) and the glob matcher behind `dead_glob`: brace sets, `**`, a
-slashless pattern matching at any depth and a pattern matching a directory prefix.
-Lenient on purpose, since a false dead glob would send a maintainer to delete a
-working rule; a negated or uncompilable pattern never reads as dead. Tests:
-`tests/test_instruction_globs.py`.
-
-**`agent_instructions_grader.py`**
-Heuristic scoring of agent instruction files (CLAUDE.md, AGENTS.md, GEMINI.md,
-.cursorrules, .github/copilot-instructions.md), filename-agnostic, no model calls. Since
-#512 it grades on what outcome studies say helps an agent: verified commands earn the most
-credit (12 each, cap 40, resolved by `command_resolver.py`; a standard CLI such as `gh` earns
-4 each, cap 16, inside the same 40), backticked paths count only
-when they exist at HEAD, and directives, tradeoff phrases and verifiable outcomes are a
-small capped floor. A size curve subtracts one point per 10 lines past 200 (or per 120
-words past 2400), capped at 30, halved (never waived) when the repo delegates to skills,
-because the file still loads on every task; past 400 lines or 4800 words the score is
-capped at 59 (a B), skills or not. Directory-tree
-blocks, repository-overview sections and lines repeated from the root README cost points
-too (`instruction_content.py`). The A-F scale and the subscore keys downstream code reads
-(`positive_directives`, `tradeoff_phrases`, `path_references`, `verifiable_outcomes`,
-`line_count`, `word_count`, `bloat_penalty`) are unchanged; new keys are added beside them.
-Commands naming a missing target and stale paths or symbols are `Grade.findings`, never a
-hard fail. Tests: `tests/test_agent_instructions_grader.py`,
-`tests/test_instruction_bloat.py`.
-
-**`command_resolver.py`**
-Extracts the shell commands an instruction file gives (shell-fenced blocks, and inline
-code that starts with a known runner) and checks each names a real target at HEAD without
-running it. Public API: `extract_commands(text) -> list[Command]`,
-`resolve(command, repo_root=None, *, index=None) -> Resolution` (verdict `resolved`,
-`missing`, `external` or `unknown`, plus a `reason`) and `build_index(repo_root)`. Covers npm / pnpm /
-yarn / bun scripts, npx, make, just, uv / poetry run, uvx, tox, nox, pytest, python, go,
-cargo, mvn and gradle, and script paths; an unmodelled runner resolves when a CI line runs
-it verbatim, else it is `external` when its program is a standard CLI in `EXTERNAL_TOOLS`
-(`gh`, `git`, `rg`, `jq`, `docker`, `kubectl`, `aws` and similar: real, but defined outside
-the repo, so never a finding, even with a `{PLACEHOLDER}` argument) and `unknown` ("unresolved: unknown runner") otherwise, which
-is no evidence either way. Independent of the grader so other checks (such as whether an instruction
-file names the repo's check command) can reuse it. Tests: `tests/test_command_resolver.py`.
-
-**`command_index.py`**
-The per-repo index `command_resolver.py` resolves against, read once from the files at
-HEAD (`git ls-files`, tracked symlinks as themselves; a walk outside git): package.json
-scripts and dependencies, Makefile targets, justfile recipes, pyproject names (dependencies,
-`[project.scripts]`, `[tool.*]` tables), pytest presence, tox environments, nox sessions
-and CI configuration lines. Config files are unioned across the repo and a computed target
-makes its family lenient, so a false `missing` stays rare. Tests:
-`tests/test_command_index.py`.
-
-**`instruction_content.py`**
-The repository-checked content signals of the grader: backticked path references that
-exist (and stale ones, with URLs, globs, placeholders, absolute paths, excluded trees,
-gitignored paths and `owner/repo`-shaped slugs left unchecked), backticked code symbols
-no other tracked file names (`git grep`, skipped outside git), directory-tree blocks,
-repository-overview headings and the share of lines repeated from the root README.
-`build_repo_context` reads the repo once per call; the root and nested instruction scans each build one. Paths and symbols are checked against the tracked files (`git ls-files`, `git grep`), so on a dirty checkout an uncommitted edit counts. Tests:
-`tests/test_instruction_content.py`.
-
-**`liveness_scan.py`**
-Layer 1 liveness inputs, three tiers:
-- Dead-code tier: runs a language-appropriate static dead-code tool (vulture, ts-prune,
-  staticcheck, etc.) to flag candidate-dead exports within the repo boundary.
-  JavaScript and TypeScript share one choice, made by the dominant language of the
-  in-scope files (`.ts`/`.tsx`/`.mts`/`.cts` against `.js`/`.jsx`/`.mjs`/`.cjs`; a
-  scoped run counts only the scope's files); the losing
-  language gets one `not_applicable` entry naming its unanalysed file count. ts-prune
-  also needs a root `tsconfig.json`; without one it is recorded `not_applicable` and
-  not run. A JavaScript-dominant repo with no `knip` on PATH
-  records `javascript` / `knip` / `honest_degrade`, so "not analysed" never reads as
-  "0 candidates".
-- Observability tier: scores three rungs - instrumented (telemetry emitted), discoverable
-  (runbook present), reachable (agent has an invokable path to runtime state). The
-  reachability rung decides the Layer 1 score.
-- Capability-offer tier: delegates to `jvm_capabilities.py` to detect JVM/Maven build
-  systems and report, per analysis capability, whether a serving tool is already
-  configured, could be run/installed in-session, or honest-degrades with a named
-  candidate. Surfaced so a non-enumerated ecosystem proposes a tool rather than
-  silently reading "absent". Also delegates to `dart_capabilities.py`, whose
-  liveness entry lands in `dead_code.tools` as `dart` / `honest_degrade`.
-
-**`jvm_capabilities.py`**
-JVM/Maven capability-driven analysis offers (issue #113, v1 bounded). Generalises
-`/assess`'s tool mapping from a hardcoded per-language allowlist (vulture for Python,
-ts-prune for TS, staticcheck for Go) to a *capability-driven detect-or-propose* model,
-proven on one capability (liveness) in one build system (Maven). Reports each capability
-in one of four states - `served`, `offer` (with a run-or-install `consent` shape),
-`credited` (a configured pom.xml plugin already serves it), or `honest_degrade` (nothing
-serves it yet; the report names the capability and a candidate tool). A build file
-counts only when at least one `.java`, `.kt`, `.scala` or `.groovy` file exists outside
-platform-wrapper directories: an `android/` beside a `pubspec.yaml`, or beside a
-`package.json` whose `dependencies` or `devDependencies` name `react-native`,
-`@capacitor/android` or `cordova-android`, or a Cordova app's `platforms/android/`
-(beside a Cordova-namespace `config.xml` or a `cordova-android` `package.json`), at
-any depth. A Flutter plugin's own `android/` Kotlin is skipped the same way. Build files and source under
-a wrapper are both skipped, in one `os.walk` that also prunes the shared excludes, so a
-Flutter app never reads as Gradle while a real JVM service beside it still does. Imported by
-`liveness_scan.py`, never by the orchestrator - it is an inward dependency of the
-liveness tier.
-
-**`dart_capabilities.py`**
-Dart capability entries (issue #352), the detect-or-propose flow applied beyond the
-JVM. A repository is Dart when it holds a `pubspec.yaml` outside the shared and
-user-supplied excludes. Two capabilities, in the JVM entry fields (`state`,
-`candidate_tool`, `gloss`, `note`, `served_by` when credited): `linting` is
-`credited` to `dart analyze` (or `flutter analyze` when a package depends on the
-Flutter SDK) when a package's nearest `analysis_options.yaml` (its directory or the
-closest ancestor) enables lint rules through a top-level `include:` or a
-`linter: rules:` list, and `honest_degrade` naming `dart analyze` otherwise, an
-exclude-only file included; `liveness` is always
-`honest_degrade`, naming the analyzer's built-in `unused_*` diagnostics and no
-third-party package. Runs no tool. `liveness_scan.py` adds the Dart `dead_code.tools`
-entry and returns the block as `dart_capabilities`; the orchestrator publishes it as
-`run-context.json` `language_capabilities.dart`, a sibling of the JVM-only
-`capability_offers`. Imported by `liveness_scan.py`, never by the orchestrator.
-
-**`dart_complexity.py`**
-Approximate per-function cyclomatic complexity for Dart (issue #364), because lizard
-has no Dart reader. `scan_dart_functions` is a brace-and-keyword scanner: one forward
-pass that skips `//` and nesting `/* */` comments and single-, double-, triple-quoted
-and raw strings (scanning `${...}` interpolations as code), and counts `if`, `for`,
-`while`, `case`, `catch`, `&&`, `||`, `??` and a ternary `?` per function body.
-Functions are `name(...)` / `name<T>(...)` bodies (`{` or `=>`) and getters; anonymous
-closures fold into their enclosing function. `dart_function_scores` reads at most 1 MB
-of a file (the `generated_files.py` bound) and returns the per-function values and the
-worst function's name. The treemap's `collect` runs it on scc-scored `.dart` files and
-registers it in `FN_BACKENDS` as `dart-scanner` with `approximate: true`. No regex has a
-nested quantifier, so a pathological file costs linear time. Pure stdlib.
-
-**`promissory_markers.py`**
-Write-side erosion instrument: detects the four families of promissory markers
-(TODO/FIXME, deprecations, lint suppressions, disabled tests) via one rg pass per
-family, then ages each marker by *survived touches* - the number of commits to its
-file since the marker's introducing commit (batched `git blame` + one git-log
-pass). A marker that survived many edits to an actively-maintained file is
-unactioned intent; calendar age alone can't tell that from dormancy. Classifies
-markers as tracked (issue/ticket/URL/date reference, or a justified suppression)
-vs bare, and each introducing commit as agent/human (reusing `change_coupling`'s
-conservative B4 identity rules). Marker text that is data is not a marker: in a
-Python file `python_regions` places each hit, so one inside a string literal (a
-test fixture, a pattern table) is dropped while a todo or deprecation in a
-triple-quoted docstring still counts as prose about the code (a single-quoted
-docstring opens with a quote, which the comment-context filter does not read as
-a leader); a suppression counts only in a
-comment and a disabled test only in code or a comment. A file that does not
-tokenize, and every other language, keeps the line-based filters below. In any
-code file a line-scoped suppression quoted in a backtick code span on a
-comment-only line is a quotation (after code, ruff still reads it; a block-scoped
-`rubocop:disable`, `pylint: disable` or ESLint block disable stays live quoted), and config files (TOML, YAML, INI,
-JSON) carry no suppression family, since no listed directive is read from them.
-A `todo` token counts only in marker position -
-it opens its comment or prose line (after an optional bullet or checkbox) or a
-leaderless docstring interior line, or carries a colon or a `(owner)` - so a
-sentence that lists marker names is not a marker. In prose a comment leader opens
-a marker only at line start, so an inline example (`` `* TODO` ``) is not one, and
-a leaderless code-file line that opens with a bullet (a YAML enum's `- TODO`) is
-data, not a marker. In a prose file a phrase alternative (`remove after`,
-`temporary workaround`) inside an inline code span or quotation marks (straight
-or curly) is a quoted example and does not count; a bare phrase on the same line
-still does, and a code comment counts whatever the quoting. A justified
-suppression (a ` - reason` or ` -- reason` starting with a word character, or a
-non-empty `(reason)`, after the directive or its codes, or a trailing comment -
-for `type: ignore[...]` the trailing `  # reason` is the only form mypy accepts,
-and `pyright: ignore[...]` takes the same forms;
-a trailing comment that opens with a directive or a todo token is not a
-reason, so `# noqa: S603  # nosec B603` stays bare; the excluded directives are
-the same `SUPPRESSION_DIRECTIVES` list the suppression family detects, so the
-two cannot drift) is never stale and is counted in each family row's `justified`
-(0 outside suppressions); other tracked markers still age, since an issue or a
-deadline can go stale too. The `unactioned_intent` action states the
-`stale_touches_threshold` it applied. Honours the shared excludes and the
-generated-file filter (codegen `ignore_for_file` boilerplate is not debt), and
-degrades aging to `aging_reliable: False` on degenerate history (same verdict as
-`git_churn`).
-Feeds the `unactioned_intent` derived finding, the hotspot pages' marker-debt
-sentence, and the Layer 3/5/8 erosion rules. New ecosystem marker syntaxes need a
-fixture in `tests/test_promissory_markers.py` - absence is a silent miss.
-
-**`python_regions.py`**
-Token regions of a Python source for `promissory_markers`: `tokenize` records
-each string literal's span (classed `docstring` when it is a statement of its
-own, `string` otherwise; an f-string, a t-string and a run of implicitly
-concatenated literals each form one span) and each comment's
-opening column, and `PyRegions.region(row, col)` answers `comment` / `docstring`
-/ `string` / `code`. Returns `None` for a source that does not tokenize, so the
-caller falls back to its line filters; `load_regions` memoises per file and
-decodes the bytes with `utf-8-sig`, so a BOM does not shift row 1 against rg's
-output and a lone carriage return is not split into a second row.
-Pure stdlib. Tested with the marker scan in
-`tests/test_promissory_markers_literals.py`.
-
-**`agent_ops.py`**
-Layer 8 workflow-maturity evidence: scans the repo-observable agent-operations
-guardrails - `.claude/settings.json` / `.claude/settings.local.json` permission
-`allow`/`deny`/`ask` counts, hook events, sandbox config; scripts under
-`.claude/hooks/`; routine definitions under `.claude/workflows/` /
-`.claude/routines/`. Summary booleans (`permissions_encoded`, `hooks_present`,
-`routines_present`) credit **git-tracked** evidence only, mirroring the Layer 0
-rule (an uncommitted settings file reaches no clone). Deliberately excludes
-`.claude/agents/` and `.claude/skills/` - those are Layer 0's evidence - so the
-two layers never double-count. Pure stdlib JSON/filesystem reads plus
-`git_churn.tracked_files`.
-
-**`gh_cli.py`**
-The one way the core reaches GitHub, shared by every scan that reads live
-platform state. Runs the `gh` binary on `PATH` as a subprocess (no direct HTTP,
-no token read, JSON parsed in Python, never `--jq`/`--template`). Order of work:
-`resolve_github_remote` (pure git; `origin`, else the sole remote; github.com
-only), then the `gh auth status` probe (`open_github`), then `gh_api(path)` /
-`gh_json(args)` calls. Every failure raises `GhUnavailable` with a reason that
-`unavailable()` turns into `{"available": False, "reason"}`: `no_remote`,
-`gh_not_installed`, `not_authenticated`, `no_access` (HTTP 403), `not_found`
-(HTTP 404), `gh_timeout`, `gh_error`, `gh_bad_json`. A scan must degrade on it,
-never report a clean result. Tests fake `gh` with a script first on `PATH`
-(`tests/test_config_drift.py`).
-
-**`config_drift.py`**
-Layer 5 lying signal: tracked GitHub configuration snapshots diffed against the
-live setting via `gh_cli`. Snapshots are ruleset exports - tracked JSON with a
-`name` or `id` and a top-level `rules` array of `type` entries, in
-`.github/rulesets/` or anywhere (matched to a live ruleset by `id`, else `name`);
-a file missing either is skipped, never reported - and classic branch-protection exports - tracked JSON under
-`.github/` with `required_status_checks`, `enforce_admins` or
-`required_pull_request_reviews` at the top level (branch from the export's `url`,
-else the file stem). The diff is snapshot-driven (keys only the API returns are
-not drift), ignores ids, timestamps and links, and folds the `{"enabled": X}` read
-shape into `X`. Lists are sets. Write-shape restriction lists (plain user, team
-and app names) compare against the read shape's objects projected onto
-`login`/`slug`/`name`. A changed scalar list is one entry: `tracked` is
-`{count, removed, sample}`, `live` is `{count, added, sample}`, with at most
-`MAX_SAMPLE` (3) names per sample, never the whole live list. Object lists pair by
-identity (`login`, `slug`, `type`, `context`, `actor_type:actor_id`, `name`; users and
-teams carry `type` as a shared discriminator, so `login`/`slug` are tried first) in both directions, and a
-one-sided item, or a snapshot key the live response omits, is recorded as
-`"present"`/`"absent"`, never as the live object, so live org configuration stays
-out of the committed wiki (the item's identity does travel in `key`). Live rulesets
-are listed with `includes_parents=false`, so a repo snapshot never pairs with an
-inherited org ruleset. Tracked JSON holding none of the snapshot keys is skipped by
-a substring probe before any parse. A missing live ruleset, an
-unprotected branch and a deleted branch are drift entries, not outages. Emits
-`config_drift: {available, entries: [{file, key, tracked, live}], dropped, snapshots}`, entries
-ranked worst first (one-sided `"absent"`, then boolean flips, then other changes) because
-the report renders only `entries[0]`, then capped at `MAX_ENTRIES` (10) with `dropped`
-counting the rest. Stored in the committed wiki: changed scalar settings, list-item
-identities in `key`, and up to three added names per changed list; never a live
-object or a whole live list;
-with no snapshots it calls nothing and reports `entries: []`. Any refused or
-failed read degrades the whole block, never a partial clean result. Add a case
-in `tests/test_config_drift.py` alongside any change to discovery or the diff.
-
-**`review_reality.py`**
-Layer 7 truth-pressure signal: whether merged pull requests were reviewed, via
-`gh_cli`. Samples the `DEFAULT_LIMIT` (30) most recently opened merged pull
-requests (`gh pr list` orders by creation, not merge) with
-`gh pr list --state merged --json author,mergedBy,mergedAt,reviews,reviewDecision,comments`
-and emits `review_reality: {available, merged_count, oldest_merged_days_ago,
-reviewed_share, approved_share, bot_review_share, self_merged_share,
-review_required, hollow_required_review, required_approval_bypassed}`.
-`reviewed_share` counts a review in any state by any account other than the
-author; `approved_share` counts only `APPROVED` ones;
-`bot_review_share` counts a comment by a bot other than `github-actions` (nothing
-in `reviews`). `gh pr list` drops a comment author's `[bot]` suffix, so an author
-object without `is_bot`/`type` is classified by one `gh api users/<login>[bot]`
-probe per distinct login (at most `MAX_LOGIN_PROBES`, 20): type `Bot` is a bot,
-404 is a person, anything else is unknown, as is a comment with no author
-login. An unknown author withholds the share (null) only when it decides a pull
-request: one with a confirmed bot comment counts regardless.
-`review_required` reads the default branch's effective rules
-(`repos/<slug>/rules/branches/<branch>`, inherited rulesets included) and then
-classic protection, each needing `required_approving_review_count` of 1 or more;
-null when neither says yes and one was refused. `hollow_required_review` is
-`review_required` and `reviewed_share` under `HOLLOW_THRESHOLD` (0.2);
-`required_approval_bypassed` is the same test on `approved_share`, so it fires
-where an AI reviewer comments on every change but nobody approves. Both are null
-when either input is unknown or under `MIN_SAMPLE` (5) merges were sampled. The
-rules are read as they stand now, so `oldest_merged_days_ago` travels with them. Counts, shares and booleans only: no title or login reaches
-the block. A failed pull-request read degrades the whole block to `available:
-False`. Tests: `tests/test_review_reality.py`.
-
-**`gate_cost.py`**
-Actions cost of the CI gate the assess-pr skill offers, so the offer can state it.
-Counts pull requests merged in the last `WINDOW_DAYS` (30) days with `gh pr list
---state merged` via `gh_cli` (not `git log --merges`, which reads zero on a
-squash-merging repository), filtering `mergedAt` in Python because the search
-qualifier is day-granular, and multiplies by `MINUTES_PER_RUN` (5, an assumption
-from one measured run, not a measurement of the target). Emits `gate_cost_estimate:
-{available, runs_per_month, minutes_per_run, minutes_per_month, assumption, capped, private}`
-(`capped` true when the listing hit `PR_LIMIT`, so the counts are lower bounds);
-`private` comes from `gh repo view` and is `null` when that read fails. No remote,
-no `gh`, no auth, a failed read or zero merged pull requests degrade to `{available:
-false, reason}` (`no_merge_history` for the last). Only the counts are stored.
-Tests: `tests/test_gate_cost.py`.
-
-**`accretion_ratchet.py`**
-Write-side accretion instrument: detects files that only ever grow. Walks each
-file's full numstat history in author-time order (one `git log --no-merges
---no-renames --numstat` pass, sorted explicitly by `%at` then SHA so the
-accumulation order is clone-independent) and flags a file when its running
-net-delta is non-decreasing *and* its deletion fraction (deletions over total
-churn) stays below a threshold - growth with almost no deletion pressure, the
-fingerprint of pure append-only accretion rather than ordinary maintenance. A
-multi-commit gate drops single-touch rename artifacts; binary files (numstat
-`-`) are skipped, and documentation files (`DOC_SUFFIXES`: `.md`, `.markdown`, `.mdx`,
-`.rst`, `.adoc`; not `.txt`, which covers `CMakeLists.txt` and `requirements.txt`) are never
-flagged, since an appended-to document carries no change risk. Compensates the *Accretion* contributor tendency named in the
-repo north star. Degrades to `available: False` on git failure and
-`reliable: False` on degenerate history (same verdict as `git_churn`). Reuses
-`git_churn`'s `GIT_TIMEOUT_SECONDS` and `churn_is_degenerate`; imports no
-orchestrator. `net_additions` is net physical lines (numstat additions minus
-deletions over the file's non-merge commits), not scored LOC, so the hotspot
-page's growth-profile line (`wiki_writer`) and the keyhole's per-file items
-label it "lines net" and the deletion share "of churn deleted". Add a
-fixture-backed test in `tests/test_accretion_ratchet.py` alongside any change
-to the flagging rule.
-
-**`archetype.py`**
-Repository archetype detection (issue #224). Classifies a repo as `software` or
-`knowledge-base` from the code-file ratio + the absence of a runtime surface
-(`package.json`/`pyproject.toml`/`go.mod`/`Dockerfile`/...), with an
-`assess-archetype:` marker in any instruction file that **forces or suppresses**
-the verdict. A knowledge base has no code surface for the write-side layers, so
-the block names L2-L7 as `na_layers` (rendered N/A, excluded from the
-denominator) and renormalises the denominator over the applicable layers (L0,
-L1, L8 → 3). Also detects the Karpathy LLM-wiki maintenance pattern
-(`kb_maintenance` - immutable sources, schema-as-product, ingest, query-as-filing,
-periodic consolidation) as a Layer 0 read-side signal and always carries the
-gist pointer. When an `assess-archetype:` marker forces a classification the
-deterministic signals disagree with, the override still wins but the block sets
-`override_contradicts_signals` + `contradiction_details` (and records the marker's
-`override_source` file) so `keyhole_signals` can fire the visible
-`override_contradicts_signals` finding rather than swallowing the override
-silently. The IO-free `classify_archetype` is the tested core; `analyze_archetype`
-gathers the inputs. Imports `doc_graph` (extensions) and `git_churn`
-(`tracked_files`), never an orchestrator. Structured as an extensible dispatch
-(one archetype today, YAGNI on a general framework). Read by `assess_core`
-(writes the `archetype` block to `run-context.json`), the `assess-layer-scorer`
-agent (N/A scoring + denominator), and the `assess-findings` skill (renders N/A
-+ renormalised headline). Co-changes with `badge.py`/`assess_finalize.py` (the
-denominator) and its test `tests/test_archetype.py`.
-
-**`badge.py`**
-Shields.io endpoint badge for the wiki (`.assess/badge.json`). The shipped badge
-is deterministic by default: `assess_core` always writes the findings-count form
-through `write_findings_badge` (`fallback_badge`, "2 findings · 0 stale markers",
-colour banded from the counts), which stamps a `link` to `assess-report.md`, so a
-badge-clicker lands on the full report; the opt-in mutation pass rewrites it the
-same way once the refreshed findings are in. The LLM-derived headline
-(`score_badge`, "7.0/8 · AI-Native",
-renormalised over its `denominator` - 8 for software, the applicable-layer count
-for a knowledge-base archetype, e.g. "2.5/3 · Knowledge Base · Solid") is *not*
-written to the badge; it appears inside `assess-report.md`, so the badge never
-claims a grade a deterministic run cannot reproduce. Pure threshold functions,
-fixture-tested. Also exposes `maturity_band`
-(the same score/denominator fraction mapped to the named tier ladder), the
-single source of truth `assess_finalize` reconciles the LLM's `maturity_label`
-against. Both producers accept an optional `run_id` provenance stamp.
-
-**`evidence_check.py`**
-Deterministic re-check of the evidence a layer verdict cites (issue #360). The
-scorer is a model and can cite a file that is not there or a wiring that does not
-exist; `evidence_check` re-checks each cited fact with `exists()` or a literal
-substring search, no model. Input is a flat array of entries, each with `layer`,
-`kind` and the kind's arguments: `path_exists` / `path_absent` take `path`;
-`referenced_in` / `not_referenced_in` take `needle` and `path` (one file, or a
-directory searched recursively); `file_contains` takes `path` (one file) and
-`needle`. Every `path` is relative to the repository root; one that resolves
-outside it, or cannot be resolved, is rejected. The reference search reads files in
-1 MiB chunks and does not enter `.git/` or `.assess/` (the tool's own previous
-output) when walking a directory; naming `.assess/` directly still searches it.
-The reference kinds reject a `path` inside `.git/` (literally or through a
-symlink), and a symlink met in the walk that leads into `.git/` or `.assess/` is
-skipped like one out of the root, while `file_contains`, a claim
-about one named file, may read one (e.g. `.git/config`).
-A symlink out of the root, or a dangling one, is not repository content and is
-skipped; a symlinked file inside the root is read at its target. Every check fails
-closed: a `referenced_in`, `not_referenced_in` or `file_contains` claim is rejected
-as incomplete when anything it needed could not be read (an unreadable file or
-directory, a FIFO, socket or device, a symlinked directory inside the root that
-the walk did not search), since the unread part could hold the reference; a needle
-that cannot be encoded (a lone surrogate) is rejected, not raised on. `layer` is
-carried through unchecked. `check_evidence` splits the list into `evidence` (verified,
-returned as given) and `evidence_rejected` (copies carrying a `reason`); unknown
-keys pass through. The reference search is the public
-`is_referenced_in(repo_root, needle, path)`, so a check outside this module can
-reuse it. CLI, run from `skills/assess/scripts`:
-`uv run python -m lib.evidence_check <repo_root> <evidence.json> --json <out.json>`
-(exit 0 all verified, 1 any rejected, 2 an evidence file that cannot be read or is not a UTF-8 JSON array, a `repo_root` that is not a
-directory, or a `--json` file that cannot be written; a missing root would otherwise verify every `path_absent` claim). Stdlib only, imports no
-orchestrator. Add a case in `tests/test_evidence_check.py` alongside any new kind
-or change to a check rule.
-
-`assess_finalize.py` re-runs `check_evidence` on the finalize input's optional
-`evidence` list before any write (issue #362), with each `path` resolved against
-the parent of `.assess/`. The rule is per layer: a layer whose entries are all
-rejected refuses finalize (`FinalizeValidationError`, naming each entry by kind,
-path and needle); a layer with at least one verified entry keeps its verdict,
-and each rejected entry of it is printed to stderr as a warning. An input with no
-`evidence` key is not checked; a non-list value, or an entry naming no layer 0-8,
-is refused. An entry that names its layer but is otherwise malformed (unknown
-kind, missing path or needle) is rejected by `check_evidence` and counts under
-the per-layer rule like any other rejected entry.
-
-**`instruction_claims.py`**
-Verifies the checkable claims an agent instruction file makes (issues #368, #369), no
-model. `scan_instruction_claims(repo_root, files)` reads each graded instruction
-file (the keys of `instruction_files`; two keys resolving to one file are read
-once), splits prose into sentences per paragraph (fenced code skipped, a wrapped
-sentence reported at the line it starts on, a heading its own block) and extracts three kinds: `enforcement`
-(a backticked shell script, or any script under `scripts/`, `bin/`, `tools/`,
-`ci/` or `hack/`, in a sentence with "enforced", "runs in", "checked by" or "CI";
-verified when the path occurs in any CI configuration or in a task runner CI
-calls through such as `Makefile` or `package.json`; skipped when the repo has no
-CI configuration, since nothing can confirm or refute it) and `pin` ("pinned in"
-a backticked file plus exactly one dotted version in the sentence, verified when
-the file exists and contains the version as a substring) and `count` (a
-sentence of the form `<integer> <noun> ... <link> <backticked glob>`, where the
-link is a `COUNT_LINK_WORDS` word: in, under, matching, across, beneath, within,
-inside; the pattern is globbed from the repo root and matching files counted;
-verified when the difference is at most the larger of 10% or 2, a failure adding
-`claimed` and `actual`; no noun table, so a sentence with no pattern, no wildcard,
-two integers, two patterns, a year as its number, a pattern that is not
-path-shaped (`**kwargs`) or one that is absolute or holds `..` is skipped, as is
-a Windows drive or UNC path, and a claim whose wildcard-free directory is
-missing, whose glob cannot be evaluated, whose subtree cannot be read, or whose
-pattern matches only directories (or, when not recursive, mixes files and
-directories), since that is unverifiable rather than false; an integer followed
-by a size or time unit or governed by a comparator ("below 500 lines", "at most
-10") is a threshold, not a count (`COUNT_NOT_A_COUNT`, a closed list that only
-removes claims); below the fixed prefix, `doc_graph.is_excluded_path` trees such as `.assess/`
-and `node_modules/` are not counted). Each failure carries a `reason`. The
-enforcement and pin checks use
-`evidence_check.is_referenced_in`, so the search is the same fail-closed one.
-The core writes the result as the run-context block `instruction_claims`
-(`{total, verified, failed, failures[{file, line, kind, path, reason, ...}]}`, zeros when
-nothing matched; `{available: false, reason}` with no counts when the scan itself
-raised, since it runs from the `scan_registry` table); failures feed Layer 0 evidence and a Lying Signals row. A new
-claim kind is one extractor in `_EXTRACTORS` and one verifier in `_VERIFIERS`
-(which returns the extra failure fields). Tests: `tests/test_instruction_claims.py`.
-
-**`claude_config.py`**
-Flags Claude Code configuration the runtime treats as legacy or silently ignores
-(issue #502), no model. `scan_claude_config(repo_root, scope, excludes)` reads,
-under the run root (the `--scope` directory, else the repo root),
-`.claude/skills/*/SKILL.md`, `.claude/commands/**/*.md` and
-`.claude/agents/**/*.md`, and for a plugin repository (`.claude-plugin/plugin.json`
-present) `skills/*/SKILL.md` plus the manifest's `skills` directories (which add
-to the default; a root `SKILL.md` when neither exists), and flat `commands/*.md`
-and recursive `agents/` or the paths the manifest's
-`commands` / `agents` keys name instead (those replace the default; a path that
-escapes the root is skipped; a file reached twice through a symlink is read once,
-as plugin configuration). The frontmatter parser is a dependency-free line
-parser for the YAML subset frontmatter uses (top-level keys with their lines,
-block scalars, block lists, one level of nested keys for `experimental`); it is
-case-sensitive, unlike `vault_queries.parse_frontmatter`, because `maxTurns` and
-`maxturns` are different fields, and it records malformed lines rather than
-raising. Finding kinds: `legacy_command`, `unknown_key` (with a rename hint when
-the key normalises to a documented one), `unsupported_value` (closed sets and the
-`model` pattern), `command_unsupported_key` (`name` / `paths`),
-`plugin_agent_ignored`, `malformed_frontmatter`, `unreadable_file`, `stray_markdown` (a `README.md`-style document with no frontmatter under a commands or agents path, which loads as a command or agent; reported instead of the other kinds for that file) and `missing_frontmatter` (an agent file with none); each carries `file`, `line`,
-`key`, `value` and `fix`. The run-context block `claude_config` is
-`{available, reason, snapshot_date, source_urls, plugin_repo, manifest_error,
-files_scanned, files_by_kind, finding_count, counts_by_kind, findings[]}`, or
-`{available: false, reason, snapshot_date}` when the root has no `.claude/` and no
-plugin manifest. It feeds Layer 0 evidence and is not counted in the badge.
-Tests: `tests/test_claude_config.py` (fixture: `tests/fixtures/claude_config_plugin/`).
-
-**`agent_harness.py`**
-The committed agent surface that runs code or exposes secrets (issue #513),
-static and dependency-free. `scan_agent_harness(repo_root, scope, excludes)`
-inventories under the run root, as `executes`, the hooks in
-`.claude/settings.json` and in skill / agent frontmatter, the `env` variable
-names (never values), `apiKeyHelper`, `.mcp.json` servers (command, or URL as
-`scheme://host[:port]`) and
-`.cursor/hooks.json`; a command is reported as its program only, never its
-arguments or leading `VAR=value` assignments. Finding kinds: `tracked_local_settings`,
-`tracked_env_file` (path only), `missing_env_deny` (only where Claude Code is
-configured: a `.claude/` directory or a `CLAUDE.md`), `hooks_forced_on`
-(`disableAllHooks: false`), `broad_allow` (`Bash`, `Bash(*)`, `Bash(:*)`,
-`Bash(**)`, `Bash(*:*)`),
-`credential_mount` (a devcontainer file mounting `~/.ssh`, `~/.aws`,
-`~/.config/gcloud` ...), `hidden_unicode` (zero-width and bidi controls in an
-instruction, rule, skill, command or agent file, reported as code points; a
-ZWJ inside an emoji sequence or a ZWNJ in Arabic-script or Indic text is not) and
-`privileged_comment_trigger` (an `issue_comment` / `pull_request_target`
-workflow that runs a deploy, apply or publish). Workflow and devcontainer files
-are read line by line, not parsed as YAML; the module docstring lists what that
-misses. It reuses `claude_config.parse_frontmatter` for the frontmatter hooks.
-The block is `{available, tracked_known, executes[], executes_by_kind,
-finding_count, counts_by_kind, findings[]}`; `tracked_known: false` (no git)
-means the tracking findings were not checked. Informational: it does not score
-a layer or count toward the badge. Tests: `tests/test_agent_harness.py`.
-
-**`agent_environment.py`**
-Can an agent set up the repository and check its own work (issue #514)?
-`scan_agent_environment(repo_root, instruction_files, agent_harness, excludes)` reads the
-files at HEAD through `command_index.build_index` and writes `{available,
-setup{present, sources[]}, check{entry_points[], named[], named_total,
-unresolved[]}, pinning{manifests[], all_locked}, ci_duration, findings[],
-layer5_cap{applies, ceiling, unmet[], reason}}`. Setup sources:
-`copilot-setup-steps.yml` (credited only when it passes the checks), a dev
-container, `.cursor/environment.json`, a `SessionStart` hook in a tracked
-`.claude/settings.json` (from the `agent_harness` block), `script/setup`,
-`script/bootstrap`, `bin/setup`, `init.sh`, or a Makefile / justfile `setup` or
-`bootstrap` target. Named checks are the check commands a session-loaded
-instruction file gives (root `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
-`.cursorrules`, `.github/copilot-instructions.md`), resolved by
-`command_resolver.resolve`, so the verdict matches the grader's. Manifests honour
-the built-in and `.assess/config.toml` excludes. Findings are `copilot-setup-steps.yml` breaches of GitHub's documented
-constraints (one `copilot-setup-steps` job, allowed keys, `timeout-minutes` at
-most 59, the `.yml` path). `layer5_cap` is Partial unless a named check resolves
-and committed setup or a lockfile per manifest exists. `ci_duration` is the one
-network read, through `gh_cli` with a 10-second per-call cap: per-workflow
-median wall time of successful push runs on the default branch, or
-`{available: false, reason}`. Evidence only; it caps nothing.
-Tests: `tests/test_agent_environment.py`.
-
-**`claude_config_fields.py`**
-The documented frontmatter field sets `claude_config` checks against: skill and
-command fields, agent fields, the agent `experimental` keys, the fields plugin
-agents ignore, the closed-value fields and the `model` pattern, with
-`SOURCE_URLS` and `SNAPSHOT_DATE`. Data only, never fetched at run time: updating
-it is one reviewed edit (re-read the pages, change the sets, move the date).
-
-**`anomaly_detector.py`**
-Inspects a run-context dict for suspicious results (e.g. zero files scored, implausible
-CCN) and returns typed `Anomaly` records. Detail strings are sanitised (counts and
-grades only, no paths or code) so they are safe to include in self-feedback issues.
-
-**`coverage_report.py`**
-Parses an *existing* coverage report into the shape the `test_pressure` scan's
-`coverage_data=` param consumes (`{_overall, per_file: {relpath: line_rate}}`).
-Two formats: Cobertura `coverage.xml` (`_overall` from the root `line-rate`,
-per-file from each `<class>` element's `filename`/`line-rate`; one `iter("class")`
-walk handles both the flat and nested `<packages>` schemas) and `lcov.info`
-(per-file `LH/LF`, overall `sum(LH)/sum(LF)`; `SF:` paths, absolute or `./`-prefixed,
-are normalised to repo-relative POSIX keys so `test_focus` lookups match). `/assess` never runs the suite, so a
-report the project already generated is the only honest line-coverage source - the
-parser reads it without taking a coverage.py runtime dependency. `detect_coverage_report`
-searches the repo root, `./coverage/`, and `./.coverage/` (a `.coverage` SQLite *file*
-is out of scope - reading it needs the coverage.py lib). Honest-degrade is the hard
-contract: a missing or malformed report returns `None`, never raises, never blocks the
-assessment; `assess_core.py` records provenance ("none found" vs. the file/format read)
-separately. Stdlib only, imports no orchestrator. Add fixtures + cases in
-`tests/test_coverage_report.py` alongside any change to a parse rule.
-
-**`coverage_gate.py`**
-Answers the Layer 6 question measurement cannot: is a line-coverage threshold
-*enforced*? `detect_coverage_gate` walks config files (built-in excludes, depth 4,
-so a monorepo package's own config counts) and emits the run-context
-`coverage_gate` block: `{available, enforced, gates, not_detected}`, each gate
-`{file, line, tool, form, threshold, unit, metric}`. Forms read: coverage.py
-`fail_under` in `[tool.coverage.report]` (`pyproject.toml`), `[report]`
-(`.coveragerc`) and `[coverage:report]` (`setup.cfg`, `tox.ini`); `--cov-fail-under`
-and `coverage report|xml|json|html|lcov --fail-under` in GitHub workflows and
-composite actions, CircleCI, `.gitlab-ci.yml`, Jenkins, Azure, Travis, Bitbucket,
-`Makefile`, `justfile`, `Taskfile.yml`, `pytest.ini` / `addopts` and the other
-task-runner files; Jest `coverageThreshold` (config or
-`package.json`); Vitest `coverage.thresholds`; nyc/c8 `check-coverage` (rc file,
-`package.json`, or `--check-coverage --lines N`); JaCoCo `<minimum>` in a `pom.xml`
-and `minimum =` in a `build.gradle(.kts)` that applies JaCoCo. The threshold is
-reported as written (`unit` `percent`, `ratio` for a JaCoCo `0.80`, or
-`uncovered_count` for a negative Jest value), never rescaled. Gates are typed by the `CoverageGate` TypedDict. `enforced` is true when
-any gate has a non-zero threshold, or a null one from nyc/c8 (which check at a
-built-in default); `fail_under = 0` and a Jest/Vitest anchor whose threshold was
-not read are listed but gate nothing.
-Nothing found is `enforced: false`, never inferred from a coverage report, and
-`not_detected` names the forms not read (Go `-coverprofile` scripts, shell scripts and
-other CI systems, Codecov / Coveralls status targets, Kover, scoverage, tarpaulin, SimpleCov) so an empty
-result reads as "none of these forms". A configured threshold proves the tool
-fails below it when coverage runs; whether CI runs coverage is the Layer 5 read.
-Stdlib plus `lib.doc_graph.is_excluded_path`. Tests: `tests/test_coverage_gate.py`.
-
-**`sibling_tests.py`**
-The one sibling-test resolver. Holds the test-file naming idioms (`<stem>_test`,
-`.test`, `.spec`, `_spec`, `test_<stem>`, `<stem>Test`, `<stem>Tests`, with a
-hyphenated stem also matched as underscores), the adjacent test directories
-(`__tests__/` / `tests/` / `test/` / `spec/`), and the is-this-a-test rule, plus a
-layered probe: `find_colocated_test` (beside the source or in an adjacent test
-directory), `sibling_test_match` (then a `tests/` / `test/` / `spec/` tree at any
-ancestor mirroring the source path, then a conventionally named test anywhere in
-the repository - a parallel tree such as `app/unit-tests/` or Dart's
-`test/unit/` - then a test file that imports the source (`import_credit.py`), then a flat
-tree within two components),
-and `has_sibling_test` (the yes/no/unknown verdict, dropping a flat-only match
-on a bare name more than one hot file shares). Three consumers read it and must
-agree in one run: the hotspot page's `Has test file` row
-(`run_wiki._has_sibling_test`), the E2 test-to-code map
-(`keyhole_signals._find_sibling_test`, co-location layer only, since E2 means
-co-located and co-committed), and the `test_focus` signal. The parallel-tree
-(basename) tier reads a `TestIndex` built once per run by `build_test_index`
-(`git ls-files`, or a walk pruned of `doc_graph.EXCLUDE_DIRS` outside git): a
-test belongs to the same-named source sharing the deepest common directory with
-it, a tie between sources (two `index.js` equally close) credits none, and a
-root-only common ancestor credits nothing. Tracked files deleted from disk are
-left out. A walk past 200,000 files, or one that cannot read a directory, yields
-an empty index (fail closed: the missed files may hold a rival source). The module
-docstring names two limits: an untracked parallel test is invisible to this tier
-while the path probes see untracked files, and a helper named like a test
-(`test_utils.py`) can credit a lone `utils.py`. Imports `git_churn` and `doc_graph`;
-existence checks bounded to 16 ancestor levels; never raises.
-`tests/test_sibling_tests.py` pins the three-way agreement.
-
-**`import_credit.py`**
-The import tier of the sibling-test probe (issue #485): a source counts as having
-a test file when a test file imports it, so a large test split by concern
-(`test_keyhole_<family>.py`, none named after `keyhole_signals.py`) still credits
-its subject. Reads only files that are tests by name and define a test (a
-top-level `test*` function, or a `Test*` class, `*TestCase` subclass or class
-with `test*` methods; an `it(` / `test(` / `describe(` call outside a
-line-leading comment), so a `conftest.py`, a helper module, or a `test_utils.py` that defines no
-test credits nothing. Python is parsed with `ast`: absolute names credit the
-source whose module path ends with the name (closest unique source to the test;
-a one-part name needs a common directory below the root unless the module sits
-at the root, and a one-part standard-library name such as `json` - from a pinned
-union over CPython 3.10-3.14 - never credits), relative imports resolve exactly, and `from pkg import mod` names
-`pkg/mod.py` when it exists, else `pkg/__init__.py`. JS/TS is a regex over
-relative specifiers only (`import ... from`, `export ... from`, side-effect and
-dynamic `import`, `require`; `import type` and line-leading comments skipped;
-string literals are not parsed; a NodeNext `./foo.js` specifier also resolves to
-`foo.ts`); alias and package
-specifiers keep the name match, as do all other languages. Modules inside a test
-directory are support, never credited. Every module a qualifying test imports
-directly is credited. Runs lazily, once per `TestIndex`, over the index's test
-and source lists (so the same excludes and tracked-files rule apply), capped at
-10,000 test files of at most 1 MB in sorted order (measured: 0.2 s for this
-repo's 110 tests; 0.05 s for 272 TS tests in a 4,600-file monorepo). Stdlib only; never raises.
-Tests: `tests/test_import_credit.py`.
-
-**`test_focus.py`**
-Cross-joins four inputs - the hotspot risk band (position in
-`complexity_stats.top_hotspots`), the parsed coverage report, the
-`test_pressure` cheap heuristics, and an optional `repo_root` - into one ranked
-focus list. `compute_test_focus` classifies each top-10 hot file
-(`no_covering_test` / `covered_but_hollow` / `covered_clean` /
-`unknown_no_coverage` / `unsupported` / `sibling_test_only`), filters out
-`covered_clean`, and ranks by risk band then signal severity (less tested ranks
-higher: `no_covering_test` > `covered_but_hollow` > `unsupported` >
-`sibling_test_only`). Test-file evidence comes from `sibling_tests.has_sibling_test`,
-so the focus table and the hotspot pages agree. With a `repo_root`, a file with a
-test file but no coverage record - no report at all, or a partial report that
-omits it - is `sibling_test_only` (test file present, coverage unmeasured; never
-a covered bucket); a file with no report and no sibling or parallel-tree test
-file is `unsupported`; both
-carry action `measure_coverage`. A report that records a 0 rate, or omits a file
-with no test file, gives `no_covering_test`. Without `repo_root` a no-report file
-is `unknown_no_coverage`. It never raises and records `coverage_present`. The
-only file I/O is the sibling-test probe (one repository index plus existence
-checks), and only under `repo_root`; the index is built on first use, or passed
-in as `index` (`assess_core` hands over the one its hotspot pages built); imports no
-orchestrator. This block is the SINGLE source both the report focus table and
-the mutation offer consume. The mutation scope is `mutation_scope(block)`: the
-entries with test evidence (`covered_but_hollow`, `sibling_test_only`) in ranked
-order, minus any hot file that is itself a test (`sibling_tests.is_test_path`),
-so neither a file with no test nor a test file heads the mutation pass and comes
-back as an `untrusted_hotspot` for tests that do not exist; `assess_core --opt-in-mutation`
-and the SKILL.md Step 2d `jq` both apply it. Add cases in
-`tests/test_test_focus.py` alongside any change to a classification, ranking,
-or scope rule.
-
-**`test_pressure/`**
-Layer 1 write-side truth pressure. Two tiers:
-- Mutation tier: runs a mutation-testing tool (mutmut for Python) over a sample of the
-  codebase to measure whether the test suite actually catches changes. mutmut's command
-  line differs by major version, so `_mutmut_major` asks the package metadata of the
-  interpreter the launcher runs under (shebang, the sh trampoline uv and pip write for
-  long paths, or the `python` beside a symlinked launcher) and, when the launcher names
-  none, reads what `mutmut --version` reveals in an empty directory. **mutmut 2** runs in
-  place and is two-step - `mutmut run` then `mutmut junitxml` - because the run's stdout
-  lists only survivors (no totals); the junitxml report carries every mutant, so per-file
-  killed/survived/total (and a real survivor density) can be derived, falling back to the
-  survivor-only stdout parse when junitxml is empty. **mutmut 3** takes no paths, reads its
-  config from `[tool.mutmut]` in `pyproject.toml` or `[mutmut]` in `setup.cfg` of the
-  directory it runs in, copies only `source_paths` (plus `also_copy` and a few defaults)
-  into `mutants/`, and runs the suite from there. Its adapter, `test_pressure/mutmut3.py`,
-  groups the focus files by package root (the nearest directory holding `pyproject.toml`,
-  `setup.cfg` or `setup.py`, else the repository root) and runs mutmut once per group,
-  from that root, in a fresh scratch copy of the working tree. The copy keeps a tracked
-  link only when it points inside the repository (recreated relative); a link out of it
-  has a file target copied as content and a directory target left out, so no suite can
-  write through the copy into the assessed tree. A package whose config
-  mutmut 3 can read runs under it unchanged (its `source_paths`, `also_copy`,
-  `pytest_add_cli_args`), after a check that its `source_paths` exist in the copy and
-  cover a focus file: a path made at run time (a link CI creates, a generated tree) is
-  named in the group's `reason` and not recreated. Focus paths are matched through a
-  `source_paths` link (`scripts/lib/x.py` is `src/lib/x.py` under this repo's config), and
-  `mutmut run` is given the in-scope files' mutant-name patterns (`lib.x.*`), so the time
-  box is spent on the focus files rather than everything the config covers; the config
-  and its test selection, and so every verdict, are unchanged. A focus file the config
-  does not cover is listed in the group's `unmeasured`. Any other
-  package gets a generated `[mutmut]` section: `source_paths` and `paths_to_mutate`
-  (3.0-3.5 read only the latter) set to the focus files' top-level entries, `only_mutate`
-  (3.6+) to the files, and `also_copy` to the package's other entries, so `mutants/`
-  stands in for the package. Because the suite then runs one level deeper than in the
-  repository, `_mirror_ancestors` copies each ancestor's entries one level down in the
-  scratch copy (the parent's into the package, and so on), so a test that climbs
-  `Path(__file__).parents[n]` to a repository file still finds it. The copy is then
-  committed to a fresh git repository (user config, hooks and signing kept out), so a test
-  that asks git about `HEAD` sees the copied tree. Per-file totals come from
-  `mutants/**/*.meta` using the exit-code table of mutmut 3.6.0, mapped back to
-  repo-relative paths. Only the focus files are reported whichever config governed a run,
-  so the result's `scope` names the files its figures describe. `groups` records each
-  package's run (`root`, `config` of `repo` or `generated`, `scope`, `runner`, `mutation_run`, a
-  `reason` when it could not run, and `unmeasured` focus files when it ran without them), surfaced as `test_pressure.mutation_groups`; the pass
-  counts as run when any group recovered records. Every group draws on one `MUTATION_TIMEOUT` budget: the
-  snapshot and the run are bounded by what remains, and a copy (not interruptible) is
-  checked against the deadline before and after, so a later group can record a timeout
-  without copying. mutmut 3 saves each verdict to its `.meta` as it lands, so a run stopped
-  at the budget keeps the mutants it tested: the group reports them with `partial: true`
-  and a `reason` saying the figures cover only the mutants tested before the stop (mutmut
-  tests the fastest first), and records a timeout only when no focus-file verdict was
-  saved. On this path the
-  assessed tree is never written to. A version neither probe can
-  read takes the mutmut 2 path, which runs in the assessed repo and leaves mutmut's
-  `.mutmut-cache` there. Whichever path runs, a tool that exits non-zero without yielding mutants
-  puts the last line of its error output (skipping Python warning lines, such as
-  mutmut's `paths_to_mutate` deprecation) in the result's `reason` (surfaced as
-  `mutation_note`), and the mutmut 3 path appends `; first failure:` with the first
-  import error, else pytest's first failing test, scratch and home paths labelled. mutmut
-  runs pytest under the interpreter that launches it, so `_resolve_runner` picks one that
-  can import the suite's dependencies (`runner`): a package `.venv` / `venv` that already
-  holds mutmut 3 (read only, no bytecode written), else `uv run --project` with
-  `UV_PROJECT_ENVIRONMENT` in the temp dir plus the pinned `mutmut==3.8.0` and pytest (for
-  a `pyproject.toml` with a `[project]` table; no optional extras), else the `mutmut` on
-  PATH.
-  This repo dogfoods the tier: `[tool.mutmut]` in `skills/assess/pyproject.toml` scopes
-  mutmut 3 to six core modules (`stats_diff`, `promissory_markers` and its
-  `python_regions` helper, `doc_staleness`, `doc_graph` and `keyhole_signals`, per
-  `only_mutate`) and `.github/workflows/mutation.yml` runs it weekly,
-  scoring per module with `_parse_mutmut3_meta`, so CI and `/assess` count mutants alike.
-  That config and workflow are also what `detect_mutation_config` credits on this repo.
-  That config mutates through `skills/assess/src`, a committed symlink to `scripts`, so the
-  opt-in pass runs it as checked out for the `skills/assess` group, while `scripts/` (no
-  mutmut config) runs under a generated section. The walks do not descend the link, and
-  the treemap keys files by resolved path, so the linked files are never counted twice. The shared walks
-  (`doc_graph`, `structure_graph`, the treemap) skip `mutants/`, so a tree a local run
-  leaves behind is never scored.
-- Cheap heuristics: test/source ratio, assertion density, and the coverage gap signal -
-  fast proxies that run without a mutation tool.
+Windows portability (#712, #752): every text-mode `subprocess.run` names
+`encoding="utf-8"` (with `errors="replace"`, or `surrogateescape` on every `git ls-files -z` listing, whose paths must
+round-trip), and a repo-relative path is rendered with `.as_posix()`, never `str()`.
+`tests/test_windows_portability.py` guards all three across every runtime Python tree: each
+`skills/*/scripts/` and the repo-level `scripts/`, leaving out `tests/`, `fixtures/` and dot directories.
+The fleet run files (`repos.jsonl`, `groups.jsonl`, `run.json`, `compare.json`, `labels.jsonl`,
+`doc_freshness.jsonl`, `agent_clusters.json`, `achievements.json`, `condition_effect.json`, `demotions.json`, `fleet-data.json`, the
+generated fleet schemas and the next-steps pages) are written with `newline="\n"`, so Windows and
+Linux produce the same bytes; the same test checks that every writer in `lib/fleet/`, the `lib/fleet_*.py` modules and
+`skills/fleet/scripts/` names `newline`. `promissory_markers` asks `rg` for `--path-separator /`
+so its paths are POSIX on Windows too, and `change_coupling` keys and sorts co-change pairs
+as POSIX strings, so pair order is the same on every OS (#713). That is the canonical order
+`structure_drift` already used, and it changed Linux pair order too: `file_a`/`file_b` now
+follow POSIX string order, so `src/foo.py` sorts before `src/foo/bar.py` (`.` < `/`), where
+the earlier `Path` ordering compared path parts and put `src/foo/bar.py` first. The windows-latest job
+(`.github/workflows/windows.yml`) checks both through `tests/test_fleet_golden.py`.

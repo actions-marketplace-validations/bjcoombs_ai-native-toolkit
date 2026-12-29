@@ -1,6 +1,6 @@
 # /assess architecture
 
-How the `/assess` skill splits work between a deterministic core and the LLM. The per-module reference is [`skills/assess/scripts/lib/README.md`](../../skills/assess/scripts/lib/README.md). Back to the [Map of Content](../index.md).
+How the `/assess` skill splits work between a deterministic core and the LLM. The per-module reference is each module's docstring under `skills/assess/scripts/lib/`; the [lib README](../../skills/assess/scripts/lib/README.md) holds the seams. Back to the [Map of Content](../index.md).
 
 ## Layering
 
@@ -8,16 +8,17 @@ The deterministic core in `skills/assess/scripts/lib/` does all data work; the L
 
 Key modules:
 
-- `lib/agent_instructions_grader.py` - heuristic scoring of CLAUDE.md / AGENTS.md / GEMINI.md / .cursorrules / .github/copilot-instructions.md (regex + arithmetic, no AI).
-- `lib/stats_diff.py` - cross-run comparison (graduated/regressed/new/persistent hotspots).
-- `lib/wiki_writer.py` - renders `index.md`, `log.md`, `hotspots/*.md` from templates.
-- `lib/anomaly_detector.py` - flags suspicious run results for self-feedback.
+- `lib/instructions/agent_instructions_grader.py` - heuristic scoring of CLAUDE.md / AGENTS.md / GEMINI.md / .cursorrules / .github/copilot-instructions.md (regex + arithmetic, no AI).
+- `lib/complexity/stats_diff.py` - cross-run comparison (graduated/regressed/new/persistent hotspots).
+- `lib/report/wiki_writer.py` - renders `index.md`, `log.md`, `hotspots/*.md` from templates.
+- `lib/report/anomaly_detector.py` - flags suspicious run results for self-feedback.
 - `scripts/assess_core.py` - orchestrator; writes `run-context.json` for the LLM to read.
-- `scripts/assess_finalize.py` - LLM write-back; reads `.assess/finalize-input.json` and replaces deterministic-core placeholders in `log.md` and `hotspots/*.md` with the LLM-derived score and per-file actions.
+- `scripts/assess_signals.py` - headless, signals-only entry point for fleet scans (issue #545): `assess_signals.py <repo> --out FILE.json [--scans a,b,c] [--window 6mo]` runs the offline registered scans (`lib/run/signals.py`) and writes one JSON document outside the target. No `.assess/` writes, no network, no SVG, no consent prompts; network and still-unregistered scans report `{"available": false, "reason": ...}`. The output shape is published as `skills/assess/references/signals.schema.json`, generated from `lib/run_context_types.py` by `lib/run/signals_schema.py`. `--counts-only` (optionally `--hash-paths` or `--hash-salt VALUE`) makes the document content-free through `lib/counts_only/content_free.py`; the fields kept per block are listed in `skills/assess/references/counts-only.md`.
+- `scripts/assess_finalize.py` - LLM write-back; reads `.assess/.cache/finalize-input.json` (falling back to the legacy `.assess/finalize-input.json` in the working tree) and replaces deterministic-core placeholders in `log.md` and `hotspots/*.md` with the LLM-derived score and per-file actions.
 
 Tests live in `skills/assess/tests/` and run via `uv run --with pytest pytest`. Add a test alongside any change to a deterministic module: that is the contract that lets the output be trusted regardless of which LLM is driving.
 
-`skills/assess/scripts/lib/README.md` is also the home of the **co-change seam map**: it names the directories that move together by design (the core <-> lib seam, each lib module <-> its test, and the standalone build <-> the skills it packages), so the historical coupling `/assess` flags on this repo reads as owned cohesion, not entanglement. Update it alongside any change to a `lib/` module so it never becomes a lying map of its own.
+`skills/assess/scripts/lib/README.md` is also the home of the **co-change seam map**: it names the directories that move together by design (the core <-> lib seam, each lib module <-> its test, and the standalone build <-> the skills it packages), so the historical coupling `/assess` flags on this repo reads as owned cohesion, not entanglement. Update it alongside any change to a `lib/` module that moves a seam, so it never becomes a lying map of its own.
 
 ## The `.assess/` wiki
 
@@ -35,7 +36,7 @@ Each `/assess` run reads the prior state from this directory and adds to it. Hot
 
 ## The LLM write-back pattern
 
-The deterministic core writes log and hotspot files with placeholders. After the LLM derives the score, top action, and per-hotspot suggestions, it writes `.assess/finalize-input.json` and invokes `assess_finalize.py` to replace the placeholders in place. The deterministic core stays ignorant of LLM-derived content while the wiki still has every value filled.
+The deterministic core writes log and hotspot files with placeholders. After the LLM derives the score, top action, and per-hotspot suggestions, it writes `.assess/.cache/finalize-input.json` and invokes `assess_finalize.py` to replace the placeholders in place. The deterministic core stays ignorant of LLM-derived content while the wiki still has every value filled.
 
 ## Schema convention
 

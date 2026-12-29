@@ -1,0 +1,80 @@
+# Check manifest fragment: the liveness_blocks collector and the signals, conditions and
+# findings it owns. Layout and merge order: skills/assess/checks/core.toml.
+
+[[entries]]
+id = "core.liveness_blocks"
+kind = "collector"
+title = "Liveness blocks"
+callable = "lib.run.core_scans:liveness_blocks"
+publishes = ["dead_code", "observability", "capability_offers", "language_capabilities"]
+reads = ["liveness"]
+stage = "read_side"
+spread = true
+degrade = false
+gate_reason = "serialiser"
+headless = { dead_code = "unregistered", observability = "headless_variant" }
+whys.dead_code = "Code nothing in the repository calls still costs an agent reading time and can be kept alive by mistake; candidates are listed for a person to check, since callers outside the repository are not visible."
+whys.observability = "It reads how far the repository gives an agent a view of the running system: telemetry emitted, a runbook that says where it lives, and a path the agent can query."
+headless_variants = [
+  { block = "observability", callable = "lib.run.headless_static:observability", reads = ["repo_root", "excludes"], stage = "read_side" },
+]
+shapes = [
+  { path = "dead_code", type = "lib.run_context_types:DeadCodeBlock" },
+  { path = "observability", type = "lib.keyhole.liveness_scan:ObservabilityBlock" },
+]
+revision = 2
+  [entries.privacy]
+  "dead_code.caveat" = "drop"
+  "dead_code.candidates.kind" = "token"
+  "dead_code.candidates.symbol" = "drop"
+  "dead_code.tools.language" = "token"
+  "dead_code.tools.tool" = "token"
+  "dead_code.tools.status" = "token"
+  "dead_code.tools.reason" = "drop"
+  "dead_code.tools.consent" = "drop"
+  "observability.boundary" = "drop"
+  "observability.instrumented.signals" = "drop"
+  "observability.instrumented.kinds" = "token"
+  "observability.discoverable.signals" = "drop"
+  "observability.reachable.signals" = "drop"
+  "capability_offers.build_system" = "token"
+  "capability_offers.build_files" = "path"
+
+[[entries]]
+id = "core:observability.rung"
+kind = "signal"
+title = "Observability rung"
+collector = "core.liveness_blocks"
+path = "observability.rung"
+type = "number"
+evidence = "head_text"
+
+[[entries]]
+id = "core.cond.layer-1-liveness.1.rung"
+kind = "condition"
+title = "Some runtime telemetry is committed"
+key = "layer-1-liveness.1:observability.rung"
+why = "Telemetry in the code is what any view of the running system is built on. Without it, there is nothing for an agent or a person to read when checking how a change behaves in use."
+fix = "Add a telemetry dependency, a runbook or an OBSERVABILITY.md so an agent can see the system run."
+
+[[entries]]
+id = "core.cond.layer-1-liveness.2.rung"
+kind = "condition"
+title = "Runtime telemetry reaches rung 3"
+key = "layer-1-liveness.2:observability.rung"
+why = "When an agent can query logs or metrics itself, it can check a change against the running system instead of handing that back to a person."
+fix = "Give agents a way to read logs or metrics, such as a logs or metrics MCP server or skill."
+
+[[entries]]
+id = "core.finding.candidate_dead_weight"
+kind = "finding"
+title = "Candidate dead weight"
+name = "candidate_dead_weight"
+why = "Code nothing in the repository calls costs an agent reading time and can be maintained by mistake; it needs a person to confirm no outside caller uses it."
+order = 8
+action = "delete the code only if your check shows nothing uses it"
+mode = "verify_then_retire"
+concern = true
+inputs = ["dead_code"]
+derive = "lib.keyhole.keyhole_signals:candidate_dead_weight_paths"
+headless = "unregistered"

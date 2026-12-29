@@ -1,0 +1,138 @@
+{
+  "assess_method_version": 39,
+  "findings": [
+    {
+      "name": "hidden_coupling",
+      "paths": [
+        "docs",
+        "scripts",
+        "scripts/tests",
+        "skills/assess",
+        "skills/assess/references",
+        "skills/assess/scripts",
+        "skills/assess/scripts/lib",
+        "skills/assess/scripts/lib/agents",
+        "skills/assess/scripts/lib/ci",
+        "skills/assess/scripts/lib/counts_only",
+        "skills/assess/scripts/lib/docs",
+        "skills/assess/scripts/lib/fleet",
+        "skills/assess/scripts/lib/hosting",
+        "skills/assess/scripts/lib/keyhole",
+        "skills/assess/scripts/lib/report",
+        "skills/assess/scripts/lib/run",
+        "skills/assess/scripts/lib/scoring",
+        "skills/assess/scripts/lib/testing",
+        "skills/assess/tests",
+        "skills/assess/tests/fixtures",
+        "skills/fleet",
+        "skills/fleet/scripts",
+        "skills/marathon",
+        "tests"
+      ]
+    },
+    {
+      "name": "lying_map",
+      "paths": [
+        "scripts/README.md",
+        "scripts/tests/README.md",
+        "skills/assess/scripts/README.md",
+        "skills/assess/scripts/lib/docs/README.md",
+        "skills/assess/scripts/lib/docs/keyhole_signals.md",
+        "skills/assess/scripts/lib/fleet/README.md",
+        "skills/assess/scripts/lib/hosting/README.md",
+        "skills/assess/scripts/lib/keyhole/README.md",
+        "skills/assess/scripts/lib/testing/README.md"
+      ]
+    },
+    {
+      "name": "unexplained_complexity",
+      "paths": []
+    },
+    {
+      "name": "untrusted_hotspot",
+      "paths": []
+    },
+    {
+      "name": "self_referential_tests",
+      "paths": [
+        "scripts/floor_anchor.py",
+        "scripts/floor_check.py"
+      ]
+    },
+    {
+      "name": "unactioned_intent",
+      "paths": [
+        "skills/assess/scripts/assess_actions_render.py",
+        "skills/assess/scripts/lib/scoring/headline.py",
+        "skills/assess/scripts/lib/top_card.py",
+        "skills/assess/tests/conftest.py",
+        "skills/assess/tests/test_agent_consistency.py",
+        "skills/assess/tests/test_agent_outcome.py",
+        "skills/assess/tests/test_ai_usage.py",
+        "skills/assess/tests/test_ai_usage_authors.py",
+        "skills/assess/tests/test_assess_diagrams.py",
+        "skills/assess/tests/test_assess_diagrams_ladder.py",
+        "skills/assess/tests/test_assess_diagrams_review.py",
+        "skills/assess/tests/test_assess_diagrams_tags.py",
+        "skills/assess/tests/test_backlog_ready.py",
+        "skills/assess/tests/test_ci_checks.py",
+        "skills/assess/tests/test_ci_model_jobs.py",
+        "skills/assess/tests/test_commit_anchor.py",
+        "skills/assess/tests/test_fleet_achievements_cli.py",
+        "skills/assess/tests/test_fleet_data_units.py",
+        "skills/assess/tests/test_fleet_groups.py",
+        "skills/assess/tests/test_fleet_heatmap.py",
+        "skills/assess/tests/test_fleet_legacy.py",
+        "skills/assess/tests/test_fleet_run_stamp.py",
+        "skills/assess/tests/test_fleet_step_diagrams.py",
+        "skills/assess/tests/test_fleet_tag_profile.py",
+        "skills/assess/tests/test_golden_svg_render.py",
+        "skills/assess/tests/test_hollow_conditions.py",
+        "skills/assess/tests/test_instruction_claims.py",
+        "skills/assess/tests/test_levels_fields.py",
+        "skills/assess/tests/test_model_change.py",
+        "skills/assess/tests/test_no_contributions_scan.py",
+        "skills/assess/tests/test_pack_collector.py",
+        "skills/assess/tests/test_profiles.py",
+        "skills/assess/tests/test_scc_coverage.py",
+        "skills/assess/tests/test_secrets_guard.py",
+        "skills/assess/tests/test_shared_tooling.py",
+        "skills/assess/tests/test_since_last_run.py",
+        "skills/assess/tests/test_skill_personal_data.py",
+        "skills/assess/tests/test_skill_script_tests.py",
+        "skills/assess/tests/test_tool_lookup.py",
+        "skills/assess/tests/test_top_card.py",
+        "tests/test_refine_workflows.py",
+        "tests/test_repostate.py"
+      ]
+    },
+    {
+      "name": "accretion_ratchet",
+      "paths": [
+        "scripts/floor_check.py",
+        "scripts/tests/test_floor_check.py",
+        "skills/assess/scripts/lib/ci/api_compat.py",
+        "skills/assess/scripts/lib/ci/check_command.py",
+        "skills/assess/scripts/lib/ci/ci_includes.py",
+        "skills/assess/scripts/lib/keyhole/keyhole_signals.py",
+        "skills/assess/scripts/lib/run/scan_block_schemas.py"
+      ]
+    },
+    {
+      "name": "orphaned_understanding",
+      "paths": []
+    },
+    {
+      "name": "candidate_dead_weight",
+      "paths": []
+    },
+    {
+      "name": "override_contradicts_signals",
+      "paths": []
+    },
+    {
+      "name": "refactor_boundary",
+      "paths": []
+    }
+  ]
+}

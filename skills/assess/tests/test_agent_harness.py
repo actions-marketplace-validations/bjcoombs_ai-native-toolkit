@@ -1,4 +1,4 @@
-"""Tests for lib/agent_harness.py - the committed agent surface that runs code.
+"""Tests for lib/agents/agent_harness.py - the committed agent surface that runs code.
 
 The planted fixture carries one instance of every finding kind and must yield
 exactly those findings; the clean fixture carries the same features configured
@@ -14,11 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from assess_core import build_run_context
-from lib.agent_harness import _on_block, _safe_url, scan_agent_harness
+from assess_core import build_and_publish_run
+from lib.run.run_scope import Scope
+from lib.agents.agent_harness import _on_block, _safe_url, scan_agent_harness
+from assess_test_support import TOOLKIT_ROOT
 
 ZWSP, RLO, BOM = chr(0x200B), chr(0x202E), chr(0xFEFF)
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = TOOLKIT_ROOT
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -366,7 +368,7 @@ def test_hook_line_points_at_the_hook_for_a_command_with_arguments(tmp_path: Pat
         {"matcher": "Bash", "hooks": [{"type": "command", "command": "./a.sh --x"},
                                       {"type": "command", "command": "./b.sh --y"}]}]}})
     lines = [i["line"] for i in scan_agent_harness(tmp_path)["executes"]]
-    text = (tmp_path / ".claude/settings.json").read_text().splitlines()
+    text = (tmp_path / ".claude/settings.json").read_text(encoding="utf-8").splitlines()
     assert [text[n - 1].strip()[:20] for n in lines] == ['"command": "./a.sh -', '"command": "./b.sh -']
 
 
@@ -487,10 +489,10 @@ def test_excludes_and_scope(git_repo) -> None:
     _write(repo, "other/.env", "X=1\n")
     _write(repo, "vendor/AGENTS.md", f"x{ZWSP}\n")
     commit("init")
-    scoped = scan_agent_harness(repo, repo / "svc")
+    scoped = scan_agent_harness(repo, Scope.of(repo, Path("svc")))
     assert sorted(_kinds(scoped)) == [("hidden_unicode", "svc/CLAUDE.md"),
                                       ("tracked_env_file", "svc/.env")]
-    excluded = scan_agent_harness(repo, repo / "svc", ({"svc"}, []))
+    excluded = scan_agent_harness(repo, Scope.of(repo, Path("svc")), ({"svc"}, []))
     assert excluded["findings"] == []
     assert sorted(_kinds(scan_agent_harness(repo, None, (set(), [".env"])))) == []
 
@@ -508,7 +510,7 @@ def test_build_run_context_carries_the_block(git_repo) -> None:
     _write(repo, "app.py", "x = 1\n")
     _json(repo, ".mcp.json", {"mcpServers": {"gh": {"command": "gh-mcp"}}})
     commit("init")
-    ctx = build_run_context(repo_root=repo, run_date="2026-10-09")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-10-09")
     block = ctx["agent_harness"]
     assert block["executes_by_kind"] == {"mcp_server": 1}
     assert block["findings"] == []

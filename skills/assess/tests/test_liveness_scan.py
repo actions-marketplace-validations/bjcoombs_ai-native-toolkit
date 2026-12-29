@@ -4,8 +4,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import lib.liveness_scan as liveness
-from lib.liveness_scan import (
+import pytest
+
+import lib.keyhole.liveness_scan as liveness
+from lib.run.run_scope import Scope
+from lib.keyhole.liveness_scan import (
     _parse_deadcode,
     _parse_staticcheck,
     _parse_ts_prune,
@@ -19,6 +22,12 @@ def _write(root: Path, rel: str, text: str) -> None:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")
+
+
+def _instrumented(root: Path) -> None:
+    """Rung 1: a logging dependency and its import (a dependency alone is declared, #922)."""
+    _write(root, "requirements.txt", "structlog\n")
+    _write(root, "app/log.py", "import structlog\n")
 
 
 # ── dead-code parsers ──────────────────────────────────────────────────────
@@ -154,7 +163,7 @@ def test_dead_code_excludes_test_fixtures(tmp_path: Path, monkeypatch) -> None:
     """Vulture is told to skip `**/tests/fixtures/**` at scan time, and the
     post-scan filter drops any fixture candidate that slips through, so a
     deliberately-dead fixture file never surfaces as repo dead code (#83)."""
-    from lib.liveness_scan import _under_excluded, _vulture_excludes
+    from lib.keyhole.liveness_scan import _under_excluded, _vulture_excludes
 
     assert "*/tests/fixtures/*" in _vulture_excludes().split(",")
     assert _under_excluded("a/tests/fixtures/sample.py") is True
@@ -171,6 +180,7 @@ def test_observability_none(tmp_path: Path) -> None:
 def test_instrumented_but_human_only_is_rung_2(tmp_path: Path) -> None:
     """The meridian case: telemetry + a prose runbook, but no agent-invokable path."""
     _write(tmp_path, "package.json", '{"dependencies":{"prom-client":"1","winston":"3"}}')
+    _write(tmp_path, "src/log.js", "const winston = require('winston');\n")
     _write(tmp_path, "OBSERVABILITY.md",
            "Dashboards live in Grafana. SLOs are tracked by the platform team.")
     r = scan_observability(tmp_path).as_dict()
@@ -195,6 +205,7 @@ def test_agent_queryable_is_rung_3_via_mcp_and_runbook(tmp_path: Path) -> None:
 def test_prose_mention_of_grafana_does_not_reach_rung_3(tmp_path: Path) -> None:
     """A runbook that merely *names* a dashboard tool isn't agent-reachable."""
     _write(tmp_path, "go.mod", "require go.opentelemetry.io/otel v1.0.0")
+    _write(tmp_path, "main.go", 'package main\nimport "go.opentelemetry.io/otel"\n')
     _write(tmp_path, "runbooks/notes.md",
            "We use Grafana and Datadog. Ask the on-call engineer for access.")
     r = scan_observability(tmp_path)
@@ -202,7 +213,7 @@ def test_prose_mention_of_grafana_does_not_reach_rung_3(tmp_path: Path) -> None:
 
 
 def test_repo_skill_for_logs_is_reachable(tmp_path: Path) -> None:
-    _write(tmp_path, "requirements.txt", "structlog\n")
+    _instrumented(tmp_path)
     _write(tmp_path, ".claude/skills/tail-logs/SKILL.md", "# tail logs")
     r = scan_observability(tmp_path)
     assert r.rung == 3
@@ -211,7 +222,7 @@ def test_repo_skill_for_logs_is_reachable(tmp_path: Path) -> None:
 
 def test_overloaded_token_names_do_not_reach_rung_3(tmp_path: Path) -> None:
     """changelog/blog/login etc. must not be mistaken for telemetry channels."""
-    _write(tmp_path, "requirements.txt", "structlog\n")  # rung 1 instrumentation
+    _instrumented(tmp_path)  # rung 1 instrumentation
     _write(tmp_path, ".mcp.json", '{"mcpServers":{"changelog-bot":{"command":"x"},"login":{"command":"y"}}}')
     _write(tmp_path, "skills/blog-publisher/SKILL.md", "# blog")
     _write(tmp_path, "skills/catalog-search/SKILL.md", "# catalog")
@@ -222,7 +233,7 @@ def test_overloaded_token_names_do_not_reach_rung_3(tmp_path: Path) -> None:
 
 def test_observ_substring_does_not_reach_rung_3(tmp_path: Path) -> None:
     """`observer`/`observation` are not observability tooling; only `observab*` is."""
-    _write(tmp_path, "requirements.txt", "structlog\n")
+    _instrumented(tmp_path)
     _write(tmp_path, ".mcp.json", '{"mcpServers":{"observer-service":{"command":"x"}}}')
     assert scan_observability(tmp_path).rung == 1  # observer != observability
 
@@ -241,7 +252,7 @@ def test_two_body_tokens_reach_discoverable(tmp_path: Path) -> None:
     # Instrumentation present so the discoverable doc can elevate the rung -
     # this test isolates the 2-distinct-token threshold for *discoverable*
     # detection, not the rung floor (see test_docs_only_without_instrumentation).
-    _write(tmp_path, "requirements.txt", "structlog\n")
+    _instrumented(tmp_path)
     _write(tmp_path, "ops.md",
            "We watch SLOs in Grafana and page via alerting when budgets burn.")
     r = scan_observability(tmp_path)
@@ -276,6 +287,58 @@ def test_mcp_tooling_reaches_rung_3_without_instrumentation(tmp_path: Path) -> N
     assert r["instrumented"]["present"] is False
     assert r["rung"] == 3
     assert any("MCP server" in s for s in r["reachable"]["signals"])
+
+
+@pytest.mark.parametrize("rel", [
+    "crates/ty_python_semantic/resources/lint_docs/function-call-in-default-argument.md",
+    "crates/ty_python_semantic/resources/lint_docs/non-callable-init-subclass.md",
+    "docs/rules/function_call.md", "docs/rules/FunctionCall.md", "docs/NONCALLABLE.md",
+])
+def test_a_word_containing_on_call_is_not_a_runbook(tmp_path: Path, rel: str) -> None:
+    """#823: the on-call name pattern is anchored on word or segment boundaries.
+    These paths classify as source, so only the pattern keeps them out."""
+    _instrumented(tmp_path)
+    _write(tmp_path, rel, "# A lint rule\n")
+    r = scan_observability(tmp_path)
+    assert r.discoverable == []
+    assert r.rung == 1
+
+
+@pytest.mark.parametrize("rel", [
+    "docs/on-call.md", "docs/oncall.md", "docs/on_call_rota.md", "on-call/escalation.md",
+    "docs/team-oncall.md", "docs/OnCallGuide.md", "docs/oncalls.md", "docs/TeamOnCall.md",
+    "PagerOnCall/escalation.md",
+])
+def test_an_on_call_doc_is_a_runbook(tmp_path: Path, rel: str) -> None:
+    _instrumented(tmp_path)
+    _write(tmp_path, rel, "# Paging\n")
+    assert scan_observability(tmp_path).rung == 2
+
+
+@pytest.mark.parametrize("rel", [
+    "tests/fixtures/runbook.md", "crates/x/resources/mdtest/oncall.md",
+    "tests/docs/observability.md",
+])
+def test_a_runbook_under_a_test_or_fixture_path_is_not_discoverable(tmp_path: Path,
+                                                                    rel: str) -> None:
+    """#823: the shared path classifier sets test and fixture docs aside, for the
+    name signal and for the body-content fallback alike."""
+    _instrumented(tmp_path)
+    _write(tmp_path, rel, "We watch SLOs in Grafana and page via alerting.\n")
+    r = scan_observability(tmp_path)
+    assert r.discoverable == []
+    assert r.rung == 1
+
+
+def test_instrumented_kinds_ride_on_the_block(tmp_path: Path) -> None:
+    _write(tmp_path, "package.json", '{"dependencies":{"winston":"3"}}')
+    assert scan_observability(tmp_path).as_dict()["instrumented"]["kinds"] == ["dependency"]
+    _write(tmp_path, "Procfile", "web: opentelemetry-instrument node app.js\n")
+    assert scan_observability(tmp_path).as_dict()["instrumented"]["kinds"] == [
+        "dependency", "launcher"]
+    (tmp_path / "empty").mkdir()
+    assert scan_observability(tmp_path / "empty").as_dict()["instrumented"] == {
+        "present": False, "signals": [], "kinds": []}
 
 
 # ── read-only: build-mutating dead-code tools are gated ────────────────────
@@ -449,7 +512,7 @@ def test_dominant_language_follows_scope_not_sibling_subtree(
             cmd, 0, stdout="packages/web/m1.ts:1 - v1\n", stderr="")
 
     monkeypatch.setattr(liveness.subprocess, "run", fake_run)
-    r = scan_dead_code(tmp_path, scope=tmp_path / "packages" / "web").as_dict()
+    r = scan_dead_code(tmp_path, scope=Scope.of(tmp_path, Path("packages/web"))).as_dict()
     assert [(t["language"], t["tool"], t["status"]) for t in r["tools"]] == [
         ("typescript", "ts-prune", "ran"),
     ]
@@ -487,6 +550,7 @@ def test_dominant_language_javascript_knip_present_is_available_not_run(
     ]
 
 
+@pytest.mark.toolkit_repo
 def test_scorer_doc_names_every_dead_code_status() -> None:
     """Every `tools[].status` the scan can emit is named in the layer-scorer
     agent's guidance, so a new status never reaches the report unhandled (a
@@ -494,11 +558,37 @@ def test_scorer_doc_names_every_dead_code_status() -> None:
     import re
 
     lib_dir = Path(liveness.__file__).resolve().parent
-    source = (lib_dir / "liveness_scan.py").read_text()
+    source = (lib_dir / "liveness_scan.py").read_text(encoding="utf-8")
     emitted = set(re.findall(r'"(?:absent_)?status":\s*"(\w+)"', source))
     emitted |= set(re.findall(r'get\("absent_status",\s*"(\w+)"\)', source))
     assert {"not_applicable", "honest_degrade", "tool_absent"} <= emitted
-    repo_root = lib_dir.parents[3]
-    doc = (repo_root / "agents" / "assess-layer-scorer.md").read_text()
+    repo_root = lib_dir.parents[4]
+    doc = (repo_root / "agents" / "assess-layer-scorer.md").read_text(encoding="utf-8")
     missing = sorted(s for s in emitted if f"`{s}`" not in doc)
     assert not missing, f"assess-layer-scorer.md does not name: {missing}"
+
+
+def test_dead_code_candidate_paths_are_posix(tmp_path: Path, monkeypatch) -> None:
+    """vulture on Windows prints backslash paths, sometimes after ``.\\``; the
+    candidates carry repo-relative POSIX paths, and the exclude filter still
+    applies to them (#1405)."""
+    _write(tmp_path, "pkg/deep/mod.py", "def unused(): pass")
+    _write(tmp_path, "regulatory-raw/loader.py", "def unused(): pass")
+    monkeypatch.setattr(liveness.shutil, "which", lambda _tool: "/usr/bin/" + _tool)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 3,
+            stdout=(
+                "pkg\\deep\\mod.py:1: unused function 'unused' (60% confidence)\n"
+                ".\\pkg\\deep\\mod.py:1: unused variable 'x' (60% confidence)\n"
+                "./app.py:1: unused function 'main' (60% confidence)\n"
+                "regulatory-raw\\loader.py:1: unused function 'unused' (60% confidence)\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(liveness.subprocess, "run", fake_run)
+    r = scan_dead_code(tmp_path, extra_exclude_dirs={"regulatory-raw"}).as_dict()
+    assert [c["path"] for c in r["candidates"]] == [
+        "pkg/deep/mod.py", "pkg/deep/mod.py", "app.py"]

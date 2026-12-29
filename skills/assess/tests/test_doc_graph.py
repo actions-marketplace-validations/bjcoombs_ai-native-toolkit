@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
-import lib.doc_graph as doc_graph
-from lib.doc_graph import build_doc_graph
+import lib.docs.doc_graph as doc_graph
+from lib.docs.doc_graph import build_doc_graph
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -249,7 +250,7 @@ def test_unrelated_top_level_fixtures_dir_not_excluded(tmp_path: Path) -> None:
 
 
 def test_is_excluded_path_helper() -> None:
-    from lib.doc_graph import is_excluded_path
+    from lib.docs.doc_graph import is_excluded_path
 
     assert is_excluded_path(Path("a/tests/fixtures/x.md"))
     assert is_excluded_path(Path("tests/fixtures/x.md"))
@@ -271,18 +272,17 @@ def test_graph_object_exposed_for_renderer(tmp_path: Path) -> None:
     assert "graph" not in r.as_dict()
 
 
+@pytest.mark.needs_symlink
 def test_is_repo_file_rejects_symlink_escape(tmp_path: Path) -> None:
-    import os
-    from lib.doc_graph import is_repo_file
     repo = tmp_path / "repo"
     repo.mkdir()
     outside = tmp_path / "outside.md"
     outside.write_text("not ours", encoding="utf-8")
     (repo / "real.md").write_text("ours", encoding="utf-8")
-    os.symlink(outside, repo / "link.md")  # symlink inside repo -> outside
+    (repo / "link.md").symlink_to(outside)  # symlink inside repo -> outside
     rr = repo.resolve()
-    assert is_repo_file(repo / "real.md", rr, None) is True
-    assert is_repo_file(repo / "link.md", rr, None) is False  # resolves outside repo
+    assert doc_graph.is_repo_file(repo / "real.md", rr, None) is True
+    assert doc_graph.is_repo_file(repo / "link.md", rr, None) is False  # resolves outside repo
 
 
 def test_untracked_files_excluded_in_git_repo(git_repo) -> None:
@@ -777,7 +777,7 @@ def test_cited_excluded_doc_guards(tmp_path: Path) -> None:
     assert cite(".claude/skills/x/SKILL.md", dirs={"x"}) is None
     assert cite(".claude/skills/x/SKILL.md", pats=["SKILL.md"]) is None
     assert cite(".claude/skills/x/SKILL.md", tracked=frozenset()) is None
-    assert cite(".claude/skills/x/SKILL.md", scope=tmp_path / "docs") is None
+    assert cite(".claude/skills/x/SKILL.md", scope=doc_graph.Scope.of(tmp_path, Path("docs"))) is None
     assert cite("docs/a.md") is None  # not under .claude: the walk owns it
 
 

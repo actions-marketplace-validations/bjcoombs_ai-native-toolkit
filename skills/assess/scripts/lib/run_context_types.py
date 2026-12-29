@@ -1,23 +1,19 @@
 """TypedDict shapes for the run-context.json rows the lib modules build.
 
-A shape lives here when a second ``lib/`` module builds or reads it (a broken
-doc link, a doc-to-code edge, a dead-code candidate, a bulk commit, a co-change
-pair, a keyhole block that ``context_blocks`` copies into the run-context), or
-when it belongs to the same run-context block as one that does: the
-``doc_graph``, ``dead_code`` and keyhole blocks keep every row shape together
-here, so a block is read in one place. The orchestrators' file shapes (the
-stats sidecar ``complexity-treemap.py`` writes, the ``finalize-input.json``
-``assess_finalize`` reads) also live here, which keeps those scripts under their
-file-size ceilings. Any other shape stays in the module that builds it. Typing
-them turns the shape from a docstring comment into a contract mypy checks at
-every construction site.
-
-These are annotations only. A TypedDict is a plain ``dict`` at runtime, so the
-serialised run-context is byte-identical to the untyped version.
-
-mypy runs with ``disallow_any_generics`` on for every script (``[tool.mypy]`` in
-``pyproject.toml``), so a bare ``dict`` fails the gate: a known shape belongs
-here or beside its builder, and ``JsonDict`` names a block whose keys vary.
+`TypedDict` shapes for run-context records a second `lib/` module builds or reads
+(broken links, doc-to-code edges, dead-code candidates, source trees, the raw-source
+and working-notes classifier signals, bulk commits, co-change pairs, B3 coupling rows,
+the keyhole blocks, derived findings and attention rows that `context_blocks` and
+`mutation_refresh` read back from `keyhole_signals`, and the `test_pressure` block),
+plus the other row shapes of the blocks those belong to: the `doc_graph`, `dead_code`,
+keyhole and `test_pressure` blocks keep all their rows here. The orchestrators' file
+shapes live here too, so those scripts stay under their file-size ceilings: the stats
+sidecar rows and blocks `complexity-treemap.py` writes, and the `finalize-input.json`
+and action-lifecycle shapes `assess_finalize.py` reads. `JsonDict` (`dict[str, Any]`)
+names a block whose keys are genuinely dynamic. Any other shape stays in the module
+that builds it. Annotations only: no runtime behaviour, so the serialised run-context
+is unchanged. mypy runs with `disallow_any_generics` on for every script
+(`pyproject.toml` `[tool.mypy]`), so a bare `dict` fails the gate.
 """
 from __future__ import annotations
 
@@ -122,20 +118,18 @@ class SourceTree(TypedDict):
 
 
 class DocSignal(TypedDict, total=False):
-    """Per-doc graph signals the raw-source and working-notes classifiers read.
-
-    The raw pass fills the degrees and ``machine_links``; the working-notes
-    pass fills ``in_degree`` and ``inbound_sources``.
-    """
+    """Per-doc graph signals the raw-source and working-notes classifiers read: the raw pass
+    fills the degrees and ``machine_links``, the working-notes pass ``in_degree`` and ``inbound_sources``."""
 
     in_degree: int
     out_degree: int
     machine_links: int
     inbound_sources: list[str]
+    graph_in_degree: int  # every predecessor, `.base` hubs included (#1227)
 
 
 class DocGraphBlock(TypedDict):
-    """``run-context.json`` ``doc_graph``: :meth:`lib.doc_graph.DocGraphResult.as_dict`."""
+    """``run-context.json`` ``doc_graph``: :meth:`lib.docs.doc_graph.DocGraphResult.as_dict`."""
 
     available: bool
     reason: str
@@ -166,11 +160,13 @@ class DocGraphBlock(TypedDict):
     working_notes_doc_count: int
     working_notes_orphan_rate: float
     working_notes_broken_links: int
+    working_notes_docs: list[str]  # the docs those trees set apart, for doc_staleness (#1780)
     link_only_orphan_rate: float
     link_only_reachability_pct: float
     directory_breakdown: list[DirectoryBreakdownRow]
     directory_count: int
     link_parents: list[LinkParent]
+    unparsed_doc_formats: list[str]
 
 
 # --- git_churn / doc_staleness ---------------------------------------------
@@ -230,6 +226,7 @@ class MutationGroupRecord(TypedDict):
     scope: list[str]
     # "venv", "uv" or "path"; absent when the run stopped before resolving it.
     runner: NotRequired[str]
+    interpreter: NotRequired[str]  # Python X.Y.Z a uv retry ran under (#1761)
     # Focus files the run produced no figures for.
     unmeasured: NotRequired[list[str]]
     reason: NotRequired[str]
@@ -354,7 +351,7 @@ class CouplingRow(TypedDict):
     coupled_pairs_total: NotRequired[int]
 
 
-# --- keyhole_signals: the cross-layer blocks and derived findings ----------
+# --- keyhole_signals: the cross-practice blocks and derived findings ----------
 
 class BehaviourFields(TypedDict):
     """The behaviour block's data keys, present on every path."""
@@ -438,10 +435,47 @@ class FindingPaths(TypedDict):
     paths: list[str]
 
 
+class ReviewedPath(TypedDict):
+    """A finding path a committed review cleared (``lib.report.reviewed_findings``)."""
+
+    path: str
+    completed_sha: str
+    note: str
+
+
 class DerivedFinding(FindingPaths):
     """One ``derived_findings`` row: a named finding, its paths and its action."""
 
     action: str
+    reviewed: NotRequired[list[ReviewedPath]]  # paths a done review clears (#721)
+
+
+class FindingsSnapshot(TypedDict):
+    """``findings.json`` and ``run-context.json`` ``prior_findings_snapshot``:
+    the finding method version and every finding's sorted paths."""
+
+    assess_method_version: int
+    findings: list[FindingPaths]
+
+
+class PathMove(TypedDict):
+    """One finding path that appeared or cleared across a method change."""
+
+    finding: str
+    path: str
+
+
+class MethodChange(TypedDict):
+    """``findings_snapshot.method_change``: what the gate prints on a mismatch."""
+
+    prior_method_version: int
+    method_version: int
+    # True when this run's method is older than the snapshot's.
+    downgrade: bool
+    appeared: list[PathMove]
+    cleared: list[PathMove]
+    snapshot: str
+    refreeze: str
 
 
 class AttentionRow(TypedDict):
@@ -560,6 +594,7 @@ class FnCcnBlock(Distribution):
     basis: str
     source: list[FnBackendSource]
     backend_by_language: dict[str, str | None]
+    file_level_by_language: dict[str, int]
     function_count: int
 
 
@@ -576,6 +611,13 @@ class HotspotRow(TypedDict):
     # None when churn is unavailable (no git), distinct from a real 0.
     commits: int | None
     source: str
+
+
+class FileCcnRow(TypedDict):
+    """One ``files`` row of complexity-stats.json: a scored file's aggregate CCN."""
+
+    path: str
+    ccn: float
 
 
 class ScoredHotspotRow(HotspotRow):
@@ -596,17 +638,14 @@ class FinalizeInput(TypedDict):
     before it writes. The types are what the contract asks for, not a proof.
     """
 
-    score: float
-    maturity_label: str
     top_action: str
     run_id: NotRequired[str]
-    # 8 for a software repo, the applicable-layer count for a knowledge base.
-    denominator: NotRequired[int]
     hotspot_actions: NotRequired[dict[str, list[str]]]
     # Layer id to its 0.0/0.5/1.0 band; an int key is tolerated beside the
     # JSON string key, so the keys are not uniform.
     layer_scores: NotRequired[JsonDict]
-    # Action-contract rows keep whatever extra keys the model supplied.
+    # Action-contract rows keep whatever extra keys the model supplied; an
+    # optional ``condition`` is checked against ``level.conditions`` (#747).
     actions: NotRequired[list[JsonDict]]
     evidence: NotRequired[list[JsonDict]]
 
@@ -663,10 +702,12 @@ class NestedInstructionFile(TypedDict):
 class InstructionFinding(TypedDict):
     """One integrity finding in ``nested_instructions.findings``.
 
-    ``kind`` is ``dead_glob``, ``ignored_cursor_md``, ``claude_shadows_agents``
-    or ``repeats_parent``; ``detail`` is a one-line description and ``pattern``
-    (a dead rule's comma-joined patterns) / ``parent`` / ``overlap`` carry the
-    kind's evidence.
+    ``kind`` is ``dead_glob``, ``ignored_cursor_md``, ``claude_shadows_agents``,
+    ``repeats_parent`` or the informational ``mirrored_instruction_files`` /
+    ``claude_prose_pointer``;
+    ``detail`` is a one-line description and ``pattern`` (a dead rule's
+    comma-joined patterns) / ``parent`` / ``overlap`` / ``diff_lines`` (lines a
+    shadowing pair differs by below the header) carry the kind's evidence.
     """
 
     kind: str
@@ -675,6 +716,7 @@ class InstructionFinding(TypedDict):
     pattern: NotRequired[str]
     parent: NotRequired[str]
     overlap: NotRequired[float]
+    diff_lines: NotRequired[int]
 
 
 class SkippedImport(TypedDict):
@@ -733,3 +775,24 @@ class NestedInstructionsBlock(TypedDict):
     budget: InstructionBudget
     findings: list[InstructionFinding]
     findings_total: int
+
+
+# --- signals: the headless signals document (assess_signals.py, #545) -------
+# lib/run/signals_schema.py generates the published JSON schema from these.
+
+
+class SignalsStamp(TypedDict):
+    toolkit_commit: str | None  # None: the toolkit is not a git checkout
+    plugin_version: str
+    scan_date: str  # UTC date, ISO-8601
+    window: str  # e.g. "6mo"
+    target_head: str | None  # None: the target is not a git repo
+    target_dirty: bool | None
+    scope: str | None  # --scope, repository-relative (#866); None: the whole checkout
+    managed_settings: bool  # --managed-settings read this machine's managed settings (#1153)
+
+
+class SignalsDocument(TypedDict):
+    signals_schema_version: int
+    stamp: SignalsStamp
+    scans: dict[str, JsonDict]  # one block per scan; unavailable ones are {"available": false, "reason": ...}

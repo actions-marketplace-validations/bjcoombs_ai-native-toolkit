@@ -10,9 +10,7 @@ in keyhole_helpers.py.
 """
 from __future__ import annotations
 
-from pathlib import Path
-
-from lib import keyhole_signals as ks
+import lib.keyhole.keyhole_signals as ks
 
 
 # --- Task 2: render_findings_markdown ----------------------------------------
@@ -30,7 +28,7 @@ def test_render_findings_markdown_includes_paths_and_actions() -> None:
     findings = _sample_findings()
     attention = ks.build_attention_list(findings)
     md = ks.render_findings_markdown(findings, attention)
-    assert md.startswith("## Cross-Layer Findings (Keyhole Readiness)")
+    assert md.startswith("## Cross-Practice Findings (Keyhole Readiness)")
     # Only findings with paths render a heading.
     assert "### hidden_coupling" in md
     assert "### lying_map" in md
@@ -48,8 +46,8 @@ def test_render_findings_markdown_includes_paths_and_actions() -> None:
 def test_render_findings_markdown_empty_is_minimal_but_valid() -> None:
     findings = ks.assemble_findings({})  # all six/eight empty
     md = ks.render_findings_markdown(findings, [])
-    assert md.startswith("## Cross-Layer Findings (Keyhole Readiness)")
-    assert "No cross-layer findings surfaced" in md
+    assert md.startswith("## Cross-Practice Findings (Keyhole Readiness)")
+    assert "No cross-practice findings surfaced" in md
     # No finding headings when nothing has paths.
     assert "###" not in md
 
@@ -91,10 +89,12 @@ def test_render_findings_markdown_discloses_omitted_paths() -> None:
     md = ks.render_findings_markdown(findings, [])
     listed = [ln for ln in md.splitlines() if ln.startswith("- docs/")]
     assert len(listed) + 7 == n
+    # #1256: the committed findings.json holds the full list; run-context.json is gitignored
     assert (
-        "_... 7 more omitted; full list in `.assess/run-context.json` "
-        "`derived_findings` (`lying_map`) `paths`_"
+        "_... 7 more omitted; full list in `.assess/findings.json` "
+        "(`lying_map`) `paths`_"
     ) in md
+    assert "derived_findings" not in md
 
 
 def test_render_findings_markdown_path_bullets_are_exactly_the_paths() -> None:
@@ -116,6 +116,34 @@ def test_render_findings_markdown_path_bullets_are_exactly_the_paths() -> None:
     expected += [a["path"] for a in attention[:ks.MAX_ATTENTION_ROWS_RENDERED]]
     assert bullets == expected
     assert md.count("more omitted") == 4  # three findings plus attention
+    # #1256: every omission row that names run-context.json says it is local and how to regenerate it
+    for row in (ln for ln in md.splitlines() if "run-context.json" in ln):
+        assert "(local, not committed; re-run `/assess` to regenerate it)" in row
+    assert md.count("`.assess/findings.json`") == 3
+
+
+def test_a_scoped_runs_omission_rows_name_its_own_artifact_dir() -> None:
+    """Review of #1256: a scoped run writes .assess/<slug>/findings.json, so its rows name that
+    file, not the whole-repo snapshot; a whole-repo run keeps .assess/."""
+    from typing import cast
+
+    from lib.run.context_blocks import point_at_artifact_dir
+    from lib.run.core_scans import keyhole_blocks
+    from lib.run_context_types import KeyholeIntegration
+
+    units = [f"u{i}" for i in range(ks.MAX_ATTENTION_UNITS + 4)]
+    findings = ks.assemble_findings({"hidden_coupling": units, "lying_map": units})
+    md = ks.render_findings_markdown(findings, ks.build_attention_list(findings))
+    scoped = point_at_artifact_dir(md, "svc")
+    assert "`.assess/svc/findings.json` (`hidden_coupling`)" in scoped
+    assert "`.assess/svc/run-context.json` `attention`" in scoped
+    assert "`.assess/findings.json`" not in scoped and "`.assess/run-context.json`" not in scoped
+    assert point_at_artifact_dir(md, "") == point_at_artifact_dir(md, None) == md
+    keys = ("structure", "behaviour", "documentation", "understanding", "runtime", "derived_findings",
+            "attention", "attention_low_signal", "keyhole_summary", "prescribed_actions")
+    integration = cast(KeyholeIntegration, {**{k: None for k in keys}, "findings_markdown": md})
+    assert keyhole_blocks(integration, (None, "svc", "svc"))["findings_markdown"] == scoped
+    assert keyhole_blocks(integration, (None, None, ""))["findings_markdown"] == md
 
 
 def test_render_findings_markdown_attention_no_marker_at_cap() -> None:
@@ -140,7 +168,8 @@ def test_render_findings_markdown_attention_discloses_omitted_rows() -> None:
     assert omitted > 0
     assert (
         f"_... {omitted} more omitted; full list in "
-        "`.assess/run-context.json` `attention`_"
+        "`.assess/run-context.json` `attention` (local, not committed; "
+        "re-run `/assess` to regenerate it)_"
     ) in md
     assert "ranked rows" not in md
 
@@ -156,7 +185,8 @@ def test_render_findings_markdown_attention_at_unit_cap_says_top_n() -> None:
     omitted = ks.MAX_ATTENTION_UNITS - ks.MAX_ATTENTION_ROWS_RENDERED
     assert (
         f"_... {omitted} more omitted; top {ks.MAX_ATTENTION_UNITS} "
-        "ranked rows in `.assess/run-context.json` `attention`_"
+        "ranked rows in `.assess/run-context.json` `attention` (local, not "
+        "committed; re-run `/assess` to regenerate it)_"
     ) in md
     assert "full list in `.assess/run-context.json` `attention`" not in md
 
@@ -176,7 +206,7 @@ def test_build_keyhole_summary_counts_concerns_and_safe_zones() -> None:
     assert by_name == {"hidden_coupling": 2, "lying_map": 1}
     # The summary text is a pure count, parallel to the 0-8 score - never a score.
     assert summary["summary_text"] == (
-        "3 structural concerns (2 hidden coupling, 1 lying map), 3 safe zones."
+        "3 structural notes (2 hidden coupling, 1 stale doc over complex code), 3 safe zones."
     )
 
 
@@ -185,7 +215,7 @@ def test_build_keyhole_summary_empty_findings_neutral_message() -> None:
     assert summary["concerns"] == []
     assert summary["total_concerns"] == 0
     assert summary["safe_zones"] == 0
-    assert summary["summary_text"] == "No structural concerns, 0 safe zones."
+    assert summary["summary_text"] == "No structural notes, 0 safe zones."
 
 
 def test_build_keyhole_summary_singular_plural() -> None:
@@ -195,14 +225,14 @@ def test_build_keyhole_summary_singular_plural() -> None:
     })
     summary = ks.build_keyhole_summary(findings)
     assert summary["summary_text"] == (
-        "1 structural concern (1 hidden coupling), 1 safe zone."
+        "1 structural note (1 hidden coupling), 1 safe zone."
     )
 
 
 def test_build_keyhole_summary_no_concerns_with_safe_zones() -> None:
     findings = ks.assemble_findings({"refactor_boundary": ["s1", "s2"]})
     summary = ks.build_keyhole_summary(findings)
-    assert summary["summary_text"] == "No structural concerns, 2 safe zones."
+    assert summary["summary_text"] == "No structural notes, 2 safe zones."
 
 
 def test_build_keyhole_summary_hyphenates_self_referential_tests() -> None:
@@ -211,7 +241,7 @@ def test_build_keyhole_summary_hyphenates_self_referential_tests() -> None:
     findings = ks.assemble_findings({"self_referential_tests": ["a", "b"]})
     summary = ks.build_keyhole_summary(findings)
     assert summary["summary_text"] == (
-        "2 structural concerns (2 self-referential tests), 0 safe zones."
+        "2 structural notes (2 self-referential tests), 0 safe zones."
     )
 
 
@@ -245,9 +275,10 @@ def test_build_prescribed_actions_picks_worst_finding_per_unit() -> None:
 
 
 def test_build_prescribed_actions_caps_at_three() -> None:
-    findings = ks.assemble_findings({
-        "hidden_coupling": [f"u{i}" for i in range(5)],
-        "lying_map": [f"u{i}" for i in range(5)],
+    findings = ks.assemble_findings({  # two pairs: scores 3, 3, 2, 2
+        "hidden_coupling": [f"u{i}" for i in range(4)],
+        "lying_map": [f"u{i}" for i in range(4)],
+        "accretion_ratchet": ["u0", "u1"],
     })
     attention = ks.build_attention_list(findings)
     prescribed = ks.build_prescribed_actions(attention, findings)
@@ -257,54 +288,6 @@ def test_build_prescribed_actions_caps_at_three() -> None:
 
 def test_build_prescribed_actions_empty_attention() -> None:
     assert ks.build_prescribed_actions([], ks.assemble_findings({})) == []
-
-
-def test_attention_low_signal_when_top_score_is_one() -> None:
-    """Every row in one finding only: the ranking is weak, so it is flagged."""
-    findings = ks.assemble_findings({"lying_map": [f"u{i}" for i in range(5)]})
-    attention = ks.build_attention_list(findings)
-    assert ks.is_attention_low_signal(attention) is True
-
-
-def test_attention_low_signal_false_when_any_row_scores_two() -> None:
-    findings = ks.assemble_findings({
-        "hidden_coupling": ["worst"],
-        "lying_map": ["worst", "u1", "u2", "u3"],
-    })
-    assert ks.is_attention_low_signal(ks.build_attention_list(findings)) is False
-
-
-def test_attention_low_signal_false_on_empty_attention() -> None:
-    """No rows means nothing to cap: the flag stays false."""
-    assert ks.is_attention_low_signal([]) is False
-
-
-def test_integrate_attention_low_signal_caps_prescribed_at_one(tmp_path: Path) -> None:
-    """Five score-1 rows: flag true, one prescribed action (rank 1), attention intact."""
-    pm = {
-        "available": True, "aging_reliable": True,
-        "stale_by_file": {f"u{i}.py": {} for i in range(5)},
-        "top_offenders": [],
-    }
-    out = ks.integrate(
-        repo_root=tmp_path, complexity_stats={"top_hotspots": [{"path": "u3.py"}]},
-        doc_staleness={}, dead_code={}, observability={}, structure={},
-        promissory_markers=pm,
-    )
-    assert out["attention_low_signal"] is True
-    assert len(out["attention"]) == 5
-    assert [(p["path"], p["rank"]) for p in out["prescribed_actions"]] == [("u3.py", 1)]
-
-
-def test_build_prescribed_actions_attention_low_signal_false_keeps_three() -> None:
-    """One score-2 row: flag false, prescribed_actions built as before (three)."""
-    findings = ks.assemble_findings({
-        "hidden_coupling": ["u0.py"],
-        "unactioned_intent": [f"u{i}.py" for i in range(5)],
-    })
-    attention = ks.build_attention_list(findings)
-    assert ks.is_attention_low_signal(attention) is False
-    assert len(ks.build_prescribed_actions(attention, findings)) == 3
 
 
 def test_render_prescribed_actions_rows_and_empty() -> None:

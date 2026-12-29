@@ -33,11 +33,17 @@ door and no free skip door.
 **iii. Changes to the floor require the maintainer's out-of-band sign-off.** The
 retro, and any other automated learning step, may propose changes to this floor
 but may never self-apply them. A change to this file, to the floor tokens it
-declares, to `scripts/floor_check.py`, `scripts/floor_anchor.py`,
-`.github/workflows/floor.yml`, `scripts/contract/`, `scripts/canaries/`, or
-`tests/canaries/` takes effect only with the maintainer's explicit,
+declares, to `scripts/floor_check.py`, `scripts/floor_anchor.py`, or
+`.github/workflows/floor.yml` takes effect only with the maintainer's explicit,
 out-of-band approval, recorded as the maintainer's deployment review of the
-`floor-signoff` environment.
+`floor-signoff` environment. The gate code and the canaries the clauses above
+rely on (`scripts/contract/`, `scripts/canaries/` and `tests/canaries/`) are
+gated by the canary suite rather than by this sign-off. The one exemption is a
+pull request authored and pushed by `dependabot[bot]` whose floor-core change
+is only like-for-like `uses:` action pin bumps, each with a new commit and a
+new version comment, in workflow files, as judged by the base ref's copy of
+`scripts/floor_check.py pin-bump-only`; any other change, author or pusher
+still needs the sign-off.
 
 <!-- floor-clause:iv -->
 **iv. Immutability covers clauses iii and iv.** The immutability rule in clause
@@ -80,5 +86,62 @@ Each discovered file is checked against the tokens above, and
 `.github/workflows/floor.yml` fails any pull request that removes one of them
 from a file that previously carried it (base-vs-head removal detection). So a
 retro that guts the instructions while leaving the marker comment intact still
-goes red, and a marked file that moves is followed to its new path rather than
-read as a deletion.
+goes red. A marked file that moves to a path a component can live at
+(`skills/<x>/SKILL.md`, `plugins/<p>/skills/<x>/SKILL.md` or `commands/<x>.md`)
+is followed to its new path rather than read as a deletion. Any other move is
+read as a deletion and fails closed, as the Retired section below also says.
+
+## Retired
+
+A marked file can be retired: deleted on purpose, with its obligation ended
+rather than moved. The paths below are the retired files, one
+repository-relative path per line:
+
+```floor-retired
+skills/tm/SKILL.md
+```
+
+A marked file deleted between the base and the head passes removal detection
+only when its exact path is listed here on the head side. Every other deletion
+fails as before, and so does a move into a path no component can live at. The
+list is part of this file, so adding an entry is a floor change and takes
+effect only with the maintainer's sign-off (clause iii); that approval is what
+authorises the retirement.
+
+Each entry stays verifiable. An entry is a plain path (no glob, no empty, `.`
+or `..` segment, no leading or trailing `/`, no backslash, never this file,
+listed once), a listed path must not exist on the head side (a dangling
+symlink counts as present), an entry the pull request adds must name a file
+that was marked at the base, and an entry kept from the base must name a file
+that was not. A file brought back to a retired path therefore fails until its
+entry is removed, so an old entry never retires a file nobody signed off.
+
+## The merge queue
+
+`main` may merge through GitHub's merge queue, which tests a temporary branch
+holding `main` plus the queued pull requests ahead of a pull request plus that
+pull request (a merge group), and merges only when every required check passes
+on it. GitHub documents the queue for organization-owned repositories and this
+one is user-owned, the same limit that descoped the floor.yml path lock, so
+whether a queue can exist here is settled only when its ruleset is created.
+Until one exists, the `merge_group` triggers never fire and nothing below
+applies. The floor's behaviour in a merge group:
+
+- **`floor enforcement` runs on every merge group.** Marker removal is judged
+  against the group's base commit, so it covers every pull request in the
+  group at once, and the four clauses are checked on the group's head.
+- **`floor self-anchor` runs on every merge group,** reading the live branch
+  protection and the `floor-signoff` environment as it does on a pull request.
+- **The sign-off is a pull-request gate.** The path filter does not classify a
+  merge group (both of its answers are false), so no deployment review is
+  requested inside the queue and the canary suite does not run there. A
+  floor-core pull request still cannot reach the queue unapproved: the queue
+  admits only a pull request whose required checks passed on its head, and
+  `floor enforcement` on that head is red until the maintainer approves the
+  review (clause iii). A push to a queued pull request removes it from the
+  queue, so the approved head is the head that merges. Only a bypass actor of
+  the queue's ruleset can merge past the queue, and with `enforce_admins` on,
+  branch protection still requires `floor enforcement` of that actor too.
+- **A workflow that stops triggering on merge groups fails closed.** Its
+  required context never reports on the group, and the queue removes the pull
+  request when the check timeout expires; nothing merges.

@@ -19,18 +19,19 @@ import os
 import subprocess
 from pathlib import Path
 
-from lib.ownership_parser import (
+from lib.docs.ownership_parser import (
     find_empty_globs,
     is_glob,
     parse_architecture_md,
     parse_codeowners,
     parse_ownership,
 )
+from assess_test_support import TOOLKIT_ROOT
 
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args],
-                   check=True, capture_output=True, text=True,
+                   check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
                    env={**os.environ})
 
 
@@ -245,6 +246,24 @@ def test_architecture_wikilink_references_resolve(tmp_path: Path) -> None:
     assert _matched_strs(modules["ARCHITECTURE.md::Payments"]) == {"docs/payments.md"}
 
 
+def test_architecture_relative_links_resolve_from_their_doc(tmp_path: Path) -> None:
+    """``./`` and ``../`` links resolve from the declaring doc; a plain path falls back
+    to it; a link above the repo root names nothing (#1231)."""
+    repo = _init_repo(tmp_path)
+    for rel in ("CLAUDE.md", "pkg/api/server.py", "pkg/core/model.py", "api/other.py"):
+        _write(repo, rel)
+    _write(repo, "pkg/ARCHITECTURE.md", "\n".join([
+        "## Map",
+        "The map module owns [a](../CLAUDE.md), [b](./api/server.py), [c](core/model.py)",
+        "and [d](../../outside.md).",
+    ]) + "\n")
+    _commit_all(repo)
+
+    modules = parse_architecture_md(repo)
+    assert _matched_strs(modules["pkg/ARCHITECTURE.md::Map"]) == {
+        "CLAUDE.md", "pkg/api/server.py", "pkg/core/model.py"}
+
+
 # --- 3. Empty-glob detection -------------------------------------------------
 
 def test_find_empty_globs_flags_zero_match_patterns(tmp_path: Path) -> None:
@@ -261,6 +280,31 @@ def test_find_empty_globs_flags_zero_match_patterns(tmp_path: Path) -> None:
     owners = parse_codeowners(repo)
     empties = find_empty_globs(owners)
     assert empties == [{"pattern": "legacy/**", "declared_in": "CODEOWNERS"}]
+
+
+def test_a_leading_double_star_also_matches_at_the_root(tmp_path: Path) -> None:
+    """``**/AGENTS.md`` claims the root file and a nested one, as GitHub reads it (#858), so it
+    is not an empty glob in a repository whose only ``AGENTS.md`` sits at the root."""
+    repo = _init_repo(tmp_path)
+    _write(repo, "AGENTS.md")
+    _write(repo, "pkg/AGENTS.md")
+    _write(repo, "CODEOWNERS", "**/AGENTS.md @a\n**/missing.md @b\n")
+    _commit_all(repo)
+
+    owners = parse_codeowners(repo)
+    assert _matched_strs(owners["**/AGENTS.md"]) == {"AGENTS.md", "pkg/AGENTS.md"}
+    assert find_empty_globs(owners) == [{"pattern": "**/missing.md", "declared_in": "CODEOWNERS"}]
+
+
+def test_a_root_only_double_star_target_is_not_an_empty_glob(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _write(repo, "AGENTS.md")
+    _write(repo, "CODEOWNERS", "**/AGENTS.md @a\n")
+    _commit_all(repo)
+
+    owners = parse_codeowners(repo)
+    assert _matched_strs(owners["**/AGENTS.md"]) == {"AGENTS.md"}
+    assert find_empty_globs(owners) == []
 
 
 def test_find_empty_globs_is_sorted(tmp_path: Path) -> None:
@@ -369,11 +413,11 @@ def test_integration_parses_lib_readme_seam_declaration() -> None:
     ``skills/assess/scripts/lib/README.md`` declares the module-ownership seam
     map (the ``assess_core.py -> lib`` seam and the wider co-change seams). Its
     boundary-declaring prose admits it as an architecture doc, and its seam
-    section names ``doc_graph.py`` as a load-bearing module, which resolves to
+    section names ``doc_graph.py`` as an essential module, which resolves to
     the real tracked file. This is the dogfood guard that the parser reads a
     genuine, human-written ownership declaration on real data.
     """
-    repo_root = Path(__file__).resolve().parents[3]  # repo top
+    repo_root = TOOLKIT_ROOT  # repo top
     modules = parse_architecture_md(repo_root)
 
     lib_readme = "skills/assess/scripts/lib/README.md"
@@ -382,14 +426,46 @@ def test_integration_parses_lib_readme_seam_declaration() -> None:
 
     # The seam map names doc_graph.py; it resolves to the real module file.
     resolved = {p.as_posix() for files in lib_sections.values() for p in files}
-    assert "skills/assess/scripts/lib/doc_graph.py" in resolved
+    assert "skills/assess/scripts/lib/docs/doc_graph.py" in resolved
 
 
 def test_extract_path_refs_suffixes_default_and_widened() -> None:
     """Slash-free spans count only with a listed suffix: the default keeps
     `.md` / `.py` (so prose naming `.mdx` is no stale-reference finding), and
     the doc graph widens it to every doc extension."""
-    from lib.ownership_parser import _extract_path_refs
+    from lib.docs.ownership_parser import _extract_path_refs
     seg = "we render `.mdx` pages; see `guide.mdx` and `notes.md`"
     assert _extract_path_refs(seg) == {"notes.md"}
     assert _extract_path_refs(seg, (".md", ".mdx")) == {".mdx", "guide.mdx", "notes.md"}
+
+
+def test_parse_ownership_paths_are_posix_on_windows(tmp_path: Path, monkeypatch) -> None:
+    """The resolvers as Windows runs them: each `Path` they return stringifies with
+    backslashes. The ownership block still records forward-slash paths, so one repo
+    reads the same on every platform (#1493)."""
+    from pathlib import PurePath, PureWindowsPath
+
+    import lib.docs.ownership_parser as ownership_parser
+
+    real_resolve = ownership_parser._resolve_ref
+    real_match = ownership_parser._match_glob
+
+    def windows_resolve(ref: str, repo_root: Path, rel_paths: set[str]) -> set[PurePath]:
+        return {PureWindowsPath(p) for p in real_resolve(ref, repo_root, rel_paths)}
+
+    def windows_match(pattern: str, rel_paths: list[str]) -> set[PurePath]:
+        return {PureWindowsPath(p) for p in real_match(pattern, rel_paths)}
+
+    monkeypatch.setattr(ownership_parser, "_resolve_ref", windows_resolve)
+    monkeypatch.setattr(ownership_parser, "_match_glob", windows_match)
+    repo = _init_repo(tmp_path)
+    _write(repo, "src/core/a.py")
+    _write(repo, "CODEOWNERS", "src/** @a\n")
+    _write(repo, "ARCHITECTURE.md", "## Core\nowns `src/core`\n")
+    _commit_all(repo)
+
+    summary = parse_ownership(repo)
+    globs = {g["pattern"]: g["matched_files"] for g in summary["codeowners_globs"]}
+    modules = {m["module"]: m["files"] for m in summary["architecture_modules"]}
+    assert globs["src/**"] == ["src/core/a.py"]
+    assert modules["ARCHITECTURE.md::Core"] == ["src/core/a.py"]

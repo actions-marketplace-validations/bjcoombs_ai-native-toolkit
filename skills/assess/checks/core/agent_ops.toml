@@ -1,0 +1,157 @@
+# Check manifest fragment: the agent_ops collector and the signals, conditions and
+# findings it owns. Layout and merge order: skills/assess/checks/core.toml.
+
+[[entries]]
+id = "core.agent_ops"
+kind = "collector"
+title = "Agent-operations guardrails"
+summary = "Committed permission allowlists, hooks, sandbox rules and routines. Claude Code, Gemini CLI, Cursor, Copilot and VS Code settings and hook files count as one set. A routine is a routine file, or a workflow that runs an agent on a schedule or an issue or pull request event. For each workflow job that runs an agent, its effective token scope and whether its writes go through a separate job. Whether an agent job that can write files can rewrite an instruction file or its own workflow with no CODEOWNERS owner on it."
+issues = [815, 847, 849, 858, 846]
+callable = "lib.agents.agent_ops:scan_agent_ops"
+publishes = ["agent_ops"]
+reads = ["repo_root", "managed_settings"]
+stage = "read_side"
+headless = { agent_ops = "registered" }
+whys.agent_ops = "Committed allowlists, hooks, sandbox rules and routines make an agent's limits and repeated work the same on every clone, and reviewable like code."
+shapes = [
+  { path = "agent_ops", type = "lib.counts_only.block_shapes:AgentOpsBlock" },
+]
+revision = 8
+unknown_reasons = [
+  { code = "agent_workflows_unread", block = "agent_ops", means = "A workflow calls an unread reusable workflow in another repository whose path names an agent. Agent work: a scheduled or event-triggered caller, and no local agent workflow. Job scope: a caller on any trigger without a read-only scope, and no local agent job that settles it.", next_step = "Nothing to change: this reads as not measured until that workflow can be read." },
+  { code = "no_agent_jobs", block = "agent_ops", means = "With agent_job_count at 0, no committed workflow job runs an agent, so there is no agent job scope to read.", next_step = "Nothing to change." },
+  { code = "agent_job_scope_unread", block = "agent_ops", means = "An agent job's permissions could not be read. They may be an expression or an unknown value, or the agent sign sits outside every job. No other agent job settles the reading.", next_step = "Write the agent job's permissions as a plain map, such as contents: read, so the scan can read it." },
+]
+  [entries.privacy]
+  "agent_ops.settings.default_mode" = "token"
+  "agent_ops.settings.tool" = "token"
+  "agent_ops.managed.state" = "token"
+  "agent_ops.managed.reason" = "token"
+  "agent_ops.managed.sources.kind" = "token"
+  "agent_ops.summary.permissions_source" = "token"
+  "agent_ops.summary.permissions_encoded_reason" = "token"
+  "agent_ops.summary.agent_work_present_reason" = "token"
+  "agent_ops.agent_workflows.path" = "path"
+  "agent_ops.agent_workflows.triggers" = "token"
+  "agent_ops.agent_workflows.signs" = "token"
+  "agent_ops.agent_workflows.via" = "path"
+  "agent_ops.agent_jobs.path" = "path"
+  "agent_ops.agent_jobs.job" = "drop"
+  "agent_ops.agent_jobs.scope" = "token"
+  "agent_ops.agent_jobs.write_scopes" = "token"
+  "agent_ops.summary.agent_jobs_least_privilege_reason" = "token"
+  "agent_ops.summary.agent_job_write_access_reason" = "token"
+  "agent_ops.summary.agent_job_write_access_guarded_reason" = "token"
+  "agent_ops.summary.agent_instruction_rewrite_reason" = "token"
+  "agent_ops.agent_instruction_rewrite_files" = "path"
+  "agent_ops.agent_instruction_rewrite_unread_files" = "path"
+
+[[entries]]
+id = "core:agent_ops.summary.permissions_encoded"
+kind = "signal"
+title = "Agent permissions are committed"
+collector = "core.agent_ops"
+path = "agent_ops.summary.permissions_encoded"
+type = "bool"
+evidence = "config_text"
+null_means = "the repository lists no permission entry and a managed settings source on the machine running the check could not be read (managed_settings_unreadable)"
+
+[[entries]]
+id = "core:agent_ops.summary.hooks_present"
+kind = "signal"
+title = "Agent hooks are committed"
+collector = "core.agent_ops"
+path = "agent_ops.summary.hooks_present"
+type = "bool"
+evidence = "config_text"
+
+[[entries]]
+id = "core:agent_ops.summary.agent_work_present"
+kind = "signal"
+title = "Agent routines or event-triggered agents are committed"
+collector = "core.agent_ops"
+path = "agent_ops.summary.agent_work_present"
+type = "bool"
+evidence = "head_text"
+null_means = "no routine or agent workflow was found. But a workflow calls an agent-named reusable workflow in another repository (agent_workflows_unread)"
+
+[[entries]]
+id = "core.cond.layer-8-agent-ops.1.permissions_encoded"
+kind = "condition"
+title = "Agent permissions are committed"
+key = "layer-8-agent-ops.1:agent_ops.summary.permissions_encoded"
+why = "Deny rules and hooks keep an agent inside its limits in every permission mode, auto mode included. Committed to the repository or set in managed settings, they apply the same way to everyone and are reviewed like code."
+fix = "Commit a deny rule, such as `\"deny\": [\"Bash(git push origin main)\"]` under `permissions` in `.claude/settings.json`, or a `false` rule in VS Code's `chat.tools.terminal.autoApprove`. Deny rules hold under auto mode. For central settings, run with --managed-settings."
+
+[[entries]]
+id = "core.cond.layer-8-agent-ops.2.hooks_present"
+kind = "condition"
+title = "Agent hooks are committed"
+key = "layer-8-agent-ops.2:agent_ops.summary.hooks_present"
+why = "Committed hooks run around an agent's actions on every clone, so a check written once applies without the agent having to remember it."
+fix = "Commit the hooks that run checks around agent actions: in .claude/settings.json, .gemini/settings.json, .cursor/hooks.json or a .github/hooks/*.json file. A hook file renamed with a .disabled suffix reads as declined while no other hook counts."
+
+[[entries]]
+id = "core.cond.layer-8-agent-ops.2.agent_work_present"
+kind = "condition"
+title = "Agent routines or event-triggered agents are committed"
+key = "layer-8-agent-ops.2:agent_ops.summary.agent_work_present"
+why = "Committed routines define the agent work the repository runs on a schedule or trigger, so it runs the same way each time and is reviewed like code."
+fix = "Commit the agent work you run on a schedule or trigger. That can be a scheduled or issue workflow that runs an agent, or a file under .claude/routines/."
+
+[[entries]]
+id = "core:agent_ops.summary.agent_jobs_least_privilege"
+kind = "signal"
+title = "Every agent job runs with a read-only token"
+collector = "core.agent_ops"
+path = "agent_ops.summary.agent_jobs_least_privilege"
+type = "bool"
+evidence = "head_structure"
+null_means = "no_agent_jobs: no committed job runs an agent. agent_workflows_unread: a job on any trigger, without a read-only scope, calls an agent-named workflow in another repository, and no local agent job settles it. agent_job_scope_unread: an agent job's permissions could not be read and nothing settles it"
+
+[[entries]]
+id = "core:agent_ops.summary.agent_job_write_access"
+kind = "signal"
+title = "Agent jobs with a write scope and no separate writer job"
+collector = "core.agent_ops"
+path = "agent_ops.summary.agent_job_write_access"
+type = "number"
+evidence = "head_structure"
+null_means = "no_agent_jobs: no committed job runs an agent. agent_workflows_unread: none found, but a job on any trigger, without a read-only scope, calls an agent-named workflow in another repository. agent_job_scope_unread: none found, but an agent job's permissions could not be read"
+
+[[entries]]
+id = "core.cond.agent-least-privilege.1.agent_jobs_least_privilege"
+kind = "condition"
+title = "Agent jobs run with least privilege"
+key = "agent-least-privilege.1:agent_ops.summary.agent_jobs_least_privilege"
+why = "An agent acts on whatever text reaches its prompt, an issue body or a pull request included. A read-only token keeps a misled agent from pushing, merging or editing issues itself; a separate job that acts on its output does the writing, where a reviewer can see each write."
+why_source = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
+fix = "Give each job that runs an agent `permissions:` with no write scope, such as `contents: read` or `read-all`. Move writes into a separate job that `needs:` the agent job, or into gh-aw `safe-outputs:`. A job-level `permissions:` replaces the workflow's, so check the agent job's own block."
+
+[[entries]]
+id = "core.cond.agent-job-write-access.1.agent_job_write_access"
+kind = "condition"
+title = "An agent job holds write access"
+key = "agent-job-write-access.1:agent_ops.summary.agent_job_write_access"
+why = "An agent job with a write scope and no separate writer job can push, merge or edit issues on the strength of any text in its prompt. A trusted-author guard (an `if:` admitting only OWNER, MEMBER or COLLABORATOR) keeps outsiders from starting it, but a member can still run it on an outsider's issue."
+why_source = "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions"
+fix = "Drop the write scopes from the agent job's `permissions:` and do the writes in a job that `needs:` it, or in gh-aw `safe-outputs:`. A turn or budget cap limits cost, not what the token can do."
+
+[[entries]]
+id = "core:agent_ops.summary.agent_instruction_rewrite"
+kind = "signal"
+title = "Agent jobs that can rewrite unowned instruction or workflow files"
+collector = "core.agent_ops"
+path = "agent_ops.summary.agent_instruction_rewrite"
+type = "number"
+evidence = "head_structure"
+null_means = "no_agent_jobs: no committed job runs an agent. agent_workflows_unread: none found, but a job calls an agent-named workflow in another repository. agent_job_scope_unread: none found, but an agent job's permissions could not be read"
+
+[[entries]]
+id = "core.cond.agent-rewrites-instructions.1.agent_instruction_rewrite"
+kind = "condition"
+title = "An agent job can rewrite its own instructions"
+key = "agent-rewrites-instructions.1:agent_ops.summary.agent_instruction_rewrite"
+why = "An agent job that can push files can change AGENTS.md, CLAUDE.md or its own workflow, so the next run follows instructions no reviewer approved. CI then checks changes against rules the agent wrote for itself."
+why_source = "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners"
+fix = "Give AGENTS.md, CLAUDE.md, each agent workflow, its .lock.yml, the local workflows, actions and gh-aw imports it reaches at any depth, and CODEOWNERS itself an owner. Require code-owner review on the default branch. Make each file in agent_instruction_rewrite_unread_files readable."

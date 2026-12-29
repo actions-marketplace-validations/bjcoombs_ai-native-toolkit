@@ -11,32 +11,30 @@ from pathlib import Path
 
 import pytest
 
-from lib.agent_instructions_grader import (
+from lib.instructions.agent_instructions_grader import (
     BASELINE_POINTS,
     COMMAND_CAP,
     EXTERNAL_CAP,
     EXTERNAL_POINTS,
-    compute_size_metrics,
     count_positive_directives,
     count_tradeoff_phrases,
     count_path_references,
     count_verifiable_outcomes,
     detect_alias,
-    detect_skills_delegation,
     grade_instructions,
     scan_sensitive_content,
 )
-from lib.instruction_content import RepoContext, build_repo_context
+from lib.instructions.instruction_content import RepoContext, build_repo_context
 
 
 @pytest.fixture
 def good_text(fixtures_dir: Path) -> str:
-    return (fixtures_dir / "good_instructions.md").read_text()
+    return (fixtures_dir / "good_instructions.md").read_text(encoding="utf-8")
 
 
 @pytest.fixture
 def bad_text(fixtures_dir: Path) -> str:
-    return (fixtures_dir / "bad_instructions.md").read_text()
+    return (fixtures_dir / "bad_instructions.md").read_text(encoding="utf-8")
 
 
 def test_positive_directives_good_outscores_bad(good_text: str, bad_text: str) -> None:
@@ -171,34 +169,11 @@ def test_subscores_in_result(good_text: str) -> None:
     assert "verifiable_outcomes" in result.subscores
 
 
-def test_size_metrics_accurate() -> None:
-    text = "line1\nline2\nline3"
-    m = compute_size_metrics(text)
-    assert m["line_count"] == 3
-    assert m["word_count"] == 3
-    assert m["exceeds_line_threshold"] is False
-    assert m["exceeds_word_threshold"] is False
-
-
-def test_skills_delegation_detection() -> None:
-    text = "Load Java conventions via the `java-conventions` skill."
-    d = detect_skills_delegation(text)
-    assert d["delegates_to_skills"] is True
-    assert d["delegation_pointers"] >= 1
-    assert len(d["delegation_samples"]) >= 1
-
-
-def test_skills_delegation_detection_dir_pointer() -> None:
-    text = "Topic guidance lives under .claude/skills/ and loads on demand."
-    d = detect_skills_delegation(text)
-    assert d["delegates_to_skills"] is True
-
-
-def test_no_skills_delegation_in_generic_text() -> None:
-    text = "Write clean code. Follow best practices."
-    d = detect_skills_delegation(text)
-    assert d["delegates_to_skills"] is False
-    assert d["delegation_pointers"] == 0
+def test_size_subscores_count_lines_and_words() -> None:
+    sub = grade_instructions("line1\nline2\nline3", freshness_days=1, repo=None).subscores
+    assert (sub["line_count"], sub["word_count"]) == (3, 3)
+    assert (sub["always_on_lines"], sub["always_on_pct"], sub["fetch_on_need_lines"]) == (3, 100, 0)
+    assert sub["always_on_flagged"] == 0
 
 
 def test_size_subscores_in_grade(good_text: str) -> None:
@@ -292,7 +267,7 @@ def grading_repo(tmp_path: Path, fixtures_dir: Path) -> RepoContext:
 
 
 def _fixture(fixtures_dir: Path, name: str) -> str:
-    return (fixtures_dir / "instruction_grading" / name).read_text()
+    return (fixtures_dir / "instruction_grading" / name).read_text(encoding="utf-8")
 
 
 def test_verified_commands_outgrade_a_directive_monolith(

@@ -1,4 +1,4 @@
-"""Tests for lib/run_wiki.py: the hotspot pages, index.md rows and graduation
+"""Tests for lib/report/run_wiki.py: the hotspot pages, index.md rows and graduation
 records one run writes.
 
 Moved out of test_assess_core.py when assess_core's helpers split into
@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from assess_core import build_run_context
-from lib import run_wiki
-from lib.wiki_writer import (
+from accretion_helpers import background_history
+from assess_core import build_and_publish_run
+from lib.report import run_wiki
+from lib.report.wiki_writer import (
     hotspot_page_source_path,
     hotspot_page_status,
     is_retired_status,
@@ -31,7 +32,7 @@ def test_unfinalized_hotspot_page_uses_neutral_pointer_not_placeholder(tmp_path:
     "Suggested actions" body must read as intentional, not as unfinished work
     (issue #165).
     """
-    from lib.wiki_writer import UNFINALIZED_ACTIONS_POINTER, slug_for_path
+    from lib.report.wiki_writer import UNFINALIZED_ACTIONS_POINTER, slug_for_path
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -44,9 +45,9 @@ def test_unfinalized_hotspot_page_uses_neutral_pointer_not_placeholder(tmp_path:
         "top_hotspots": [{"path": "src/a.go", "loc": 500, "ccn": 20, "commits": 5}],
         "top_complex": [{"path": "src/a.go", "ccn": 20}],
         "top_large": [{"path": "src/a.go", "loc": 500}],
-    }))
+    }), encoding="utf-8")
 
-    build_run_context(repo_root=repo, run_date="2026-05-22")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-22")
 
     page = (assess_dir / "hotspots" / f"{slug_for_path('src/a.go')}.md").read_text(encoding="utf-8")
     # The "## Suggested actions" heading the finalizer keys off must survive.
@@ -58,19 +59,21 @@ def test_unfinalized_hotspot_page_uses_neutral_pointer_not_placeholder(tmp_path:
         assert marker not in page
 
 
+
 def test_hotspot_page_carries_growth_profile_when_file_accretes(git_repo) -> None:
     """A top-hotspot file that the accretion scan flags (monotonic growth, low
     deletion across several commits) gets the growth-profile line wired into its
     generated hotspot page - tasks 4+5 end-to-end."""
-    from lib.wiki_writer import slug_for_path
+    from lib.report.wiki_writer import slug_for_path
 
     repo, commit = git_repo
+    background_history(repo, commit)
     src = repo / "src"
     src.mkdir()
     grower = src / "grower.go"
     # Five commits that only add lines and never delete: pure accretion.
     for i in range(1, 6):
-        grower.write_text("\n".join(f"line {n}" for n in range(i * 40)) + "\n")
+        grower.write_text("\n".join(f"line {n}" for n in range(i * 40)) + "\n", encoding="utf-8")
         commit(f"grow {i}", days_ago=(6 - i) * 20)
 
     assess_dir = repo / ".assess"
@@ -82,16 +85,16 @@ def test_hotspot_page_carries_growth_profile_when_file_accretes(git_repo) -> Non
         "top_hotspots": [{"path": "src/grower.go", "loc": 200, "ccn": 20, "commits": 5}],
         "top_complex": [{"path": "src/grower.go", "ccn": 20}],
         "top_large": [{"path": "src/grower.go", "loc": 200}],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-06-17")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-06-17")
     # Precondition: the scan actually flagged this file (else the test proves nothing).
     flagged = {f["path"] for f in ctx["accretion_ratchet"].get("files", [])}
     assert "src/grower.go" in flagged
 
     # The block must also reach the keyhole: a populated accretion_ratchet block
     # is wired into the derived finding (assess_core passes it to integrate), so
-    # the cross-layer finding lists the path - not just the run-context block.
+    # the cross-practice finding lists the path - not just the run-context block.
     finding = next(
         f for f in ctx["derived_findings"] if f["name"] == "accretion_ratchet"
     )
@@ -108,7 +111,7 @@ def test_hotspot_page_omits_growth_profile_when_scan_unavailable(tmp_path: Path)
     """Graceful degradation: outside a git repo the accretion scan is
     unavailable, so the hotspot page is still written - just without a growth
     line. Hotspot generation never depends on the scan succeeding."""
-    from lib.wiki_writer import slug_for_path
+    from lib.report.wiki_writer import slug_for_path
 
     repo = tmp_path / "repo"  # not a git repo
     repo.mkdir()
@@ -121,9 +124,9 @@ def test_hotspot_page_omits_growth_profile_when_scan_unavailable(tmp_path: Path)
         "top_hotspots": [{"path": "src/a.go", "loc": 500, "ccn": 20, "commits": 5}],
         "top_complex": [{"path": "src/a.go", "ccn": 20}],
         "top_large": [{"path": "src/a.go", "loc": 500}],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-06-17")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-06-17")
     assert ctx["accretion_ratchet"]["available"] is False
 
     page = (assess_dir / "hotspots" / f"{slug_for_path('src/a.go')}.md").read_text(
@@ -137,11 +140,19 @@ def test_hotspot_page_omits_growth_profile_when_scan_unavailable(tmp_path: Path)
 def test_unfinalized_actions_pointer_carries_no_placeholder_marker() -> None:
     """The neutral pointer text itself must be free of TODO-style markers - it is
     the default that ships when a page is never finalized."""
-    from lib.wiki_writer import UNFINALIZED_ACTIONS_POINTER
+    from lib.report.wiki_writer import UNFINALIZED_ACTIONS_POINTER
 
     lowered = UNFINALIZED_ACTIONS_POINTER.lower()
     for marker in ("pending", "todo", "placeholder", "fixme", "tbd"):
         assert marker not in lowered
+
+
+def _scored(repo: Path, *paths: str) -> list[dict]:
+    """Put ``paths`` on disk and return them as the sidecar's scored ``files``."""
+    for path in paths:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("package main\n", encoding="utf-8")
+    return [{"path": path} for path in paths]
 
 
 def test_graduated_index_row_carries_current_metrics(tmp_path: Path) -> None:
@@ -163,7 +174,7 @@ def test_graduated_index_row_carries_current_metrics(tmp_path: Path) -> None:
         "top_complex": [{"path": "src/legacy.go", "ccn": 172}],
         "top_large": [{"path": "src/legacy.go", "loc": 1096}],
     }
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats))
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats), encoding="utf-8")
 
     # Current run: src/legacy.go dropped off top_hotspots (a bigger file
     # took its slot) but still appears in top_complex and top_large at its
@@ -182,9 +193,10 @@ def test_graduated_index_row_carries_current_metrics(tmp_path: Path) -> None:
             {"path": "src/legacy.go", "loc": 1096},
         ],
     }
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats))
+    current_stats["files"] = _scored(repo, "src/legacy.go", "src/giant.go")
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats), encoding="utf-8")
 
-    build_run_context(repo_root=repo, run_date="2026-05-29")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-29")
     index = (assess_dir / "index.md").read_text(encoding="utf-8")
 
     # The graduated row must reflect reality: 1,096 LOC, ccn 172. NEVER 0.
@@ -214,7 +226,7 @@ def test_graduated_index_row_uses_dash_when_metrics_unknown(tmp_path: Path) -> N
         "top_complex": [{"path": "src/legacy.go", "ccn": 90}],
         "top_large": [{"path": "src/legacy.go", "loc": 800}],
     }
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats))
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats), encoding="utf-8")
 
     # Current: src/legacy.go fell off ALL top-N lists (none of them mention it).
     current_stats = {
@@ -225,9 +237,9 @@ def test_graduated_index_row_uses_dash_when_metrics_unknown(tmp_path: Path) -> N
         "top_complex": [{"path": "src/new.go", "ccn": 80}],
         "top_large": [{"path": "src/new.go", "loc": 600}],
     }
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats))
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats), encoding="utf-8")
 
-    build_run_context(repo_root=repo, run_date="2026-05-29")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-29")
     index = (assess_dir / "index.md").read_text(encoding="utf-8")
     legacy_row = next(line for line in index.splitlines() if "src/legacy.go" in line)
     # Sentinel "-" not "0" - never lie about the size.
@@ -247,9 +259,9 @@ def test_build_run_context_writes_hotspot_pages(tmp_path: Path) -> None:
         ],
         "top_complex": [{"path": "src/foo.go", "ccn": 20}],
         "top_large": [{"path": "src/foo.go", "loc": 500}],
-    }))
+    }), encoding="utf-8")
 
-    build_run_context(repo_root=repo, run_date="2026-05-22")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     hotspots = list((assess_dir / "hotspots").iterdir())
     assert len(hotspots) == 1
     assert hotspots[0].name.startswith("src-foo-go-")
@@ -270,8 +282,8 @@ def test_briefing_includes_loc_ccn_commits_and_status(tmp_path: Path) -> None:
         ],
         "top_complex": [{"path": "src/foo.go", "ccn": 20}],
         "top_large": [{"path": "src/foo.go", "loc": 500}],
-    }))
-    build_run_context(repo_root=repo, run_date="2026-05-22")
+    }), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-22")
 
     page = next((assess_dir / "hotspots").iterdir())
     content = page.read_text(encoding="utf-8")
@@ -287,17 +299,17 @@ def test_has_sibling_test_detects_colocated_and_adjacent(tmp_path: Path) -> None
     yes/no cheaply (issue #47, observation 6)."""
     repo = tmp_path / "repo"
     (repo / "go").mkdir(parents=True)
-    (repo / "go" / "foo.go").write_text("package foo")
-    (repo / "go" / "foo_test.go").write_text("package foo")  # co-located
+    (repo / "go" / "foo.go").write_text("package foo", encoding="utf-8")
+    (repo / "go" / "foo_test.go").write_text("package foo", encoding="utf-8")  # co-located
     (repo / "ts").mkdir()
-    (repo / "ts" / "bar.ts").write_text("export const x = 1")
-    (repo / "ts" / "bar.test.ts").write_text("test")          # co-located .test.
+    (repo / "ts" / "bar.ts").write_text("export const x = 1", encoding="utf-8")
+    (repo / "ts" / "bar.test.ts").write_text("test", encoding="utf-8")          # co-located .test.
     (repo / "py").mkdir()
-    (repo / "py" / "baz.py").write_text("x = 1")              # no test
+    (repo / "py" / "baz.py").write_text("x = 1", encoding="utf-8")              # no test
     (repo / "svc").mkdir()
-    (repo / "svc" / "api.py").write_text("x = 1")
+    (repo / "svc" / "api.py").write_text("x = 1", encoding="utf-8")
     (repo / "svc" / "__tests__").mkdir()
-    (repo / "svc" / "__tests__" / "test_api.py").write_text("t")  # adjacent dir
+    (repo / "svc" / "__tests__" / "test_api.py").write_text("t", encoding="utf-8")  # adjacent dir
 
     assert run_wiki._has_sibling_test(repo, "go/foo.go") is True
     assert run_wiki._has_sibling_test(repo, "ts/bar.ts") is True
@@ -312,8 +324,8 @@ def test_has_sibling_test_detects_colocated_and_adjacent(tmp_path: Path) -> None
 def test_hotspot_page_shows_yes_when_sibling_test_exists(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
-    (repo / "src" / "foo.go").write_text("package foo")
-    (repo / "src" / "foo_test.go").write_text("package foo")
+    (repo / "src" / "foo.go").write_text("package foo", encoding="utf-8")
+    (repo / "src" / "foo_test.go").write_text("package foo", encoding="utf-8")
     assess_dir = repo / ".assess"
     assess_dir.mkdir()
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
@@ -321,8 +333,8 @@ def test_hotspot_page_shows_yes_when_sibling_test_exists(tmp_path: Path) -> None
         "ccn": {"p50": 1, "p95": 3, "max": 5},
         "top_hotspots": [{"path": "src/foo.go", "loc": 500, "ccn": 20, "commits": 5}],
         "top_complex": [], "top_large": [],
-    }))
-    build_run_context(repo_root=repo, run_date="2026-05-22")
+    }), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     content = next((assess_dir / "hotspots").iterdir()).read_text(encoding="utf-8")
     assert "Has test file | yes" in content
 
@@ -339,8 +351,8 @@ def test_commits_read_from_legacy_churn_field(tmp_path: Path) -> None:
         "ccn": {"p50": 1, "p95": 3, "max": 5},
         "top_hotspots": [{"path": "src/foo.go", "loc": 500, "ccn": 20, "churn": 33}],
         "top_complex": [], "top_large": [],
-    }))
-    build_run_context(repo_root=repo, run_date="2026-05-22")
+    }), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     content = next((assess_dir / "hotspots").iterdir()).read_text(encoding="utf-8")
     assert "33 commits" in content
     assert "Commits in churn window | 33" in content
@@ -362,21 +374,22 @@ def test_generated_header_exclusion_is_not_recorded_as_graduation(tmp_path: Path
         ],
         "top_complex": [], "top_large": [],
     }
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats))
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats), encoding="utf-8")
     current_stats = {
         "files_scored": 49, "loc": {}, "ccn": {},
         "top_hotspots": [{"path": "src/new.go", "loc": 400, "ccn": 18, "commits": 4}],
         "top_complex": [], "top_large": [],
         "excluded_generated": [{"path": "db/schema.sql", "reason": "generated-header"}],
     }
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats))
+    current_stats["files"] = _scored(repo, "src/legacy.go")
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     assert ctx["diff"]["graduated"] == 1
     assert ctx["excluded_generated"] == [
         {"path": "db/schema.sql", "reason": "generated-header"}
     ]
-    index = (assess_dir / "index.md").read_text()
+    index = (assess_dir / "index.md").read_text(encoding="utf-8")
     assert "src/legacy.go" in index
     assert "db/schema.sql" not in index
 
@@ -397,17 +410,18 @@ def test_generated_header_free_name_glob_is_not_recorded_as_graduation(tmp_path:
         ],
         "top_complex": [], "top_large": [],
     }
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats))
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(prior_stats), encoding="utf-8")
     current_stats = {
         "files_scored": 49, "loc": {}, "ccn": {},
         "top_hotspots": [{"path": "src/new.go", "loc": 400, "ccn": 18, "commits": 4}],
         "top_complex": [], "top_large": [], "excluded_generated": [],
     }
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats))
+    current_stats["files"] = _scored(repo, "src/legacy.go")
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(current_stats), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-19")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-19")
     assert ctx["diff"]["graduated"] == 1
-    index = (assess_dir / "index.md").read_text()
+    index = (assess_dir / "index.md").read_text(encoding="utf-8")
     assert "src/legacy.go" in index
     assert "database.types.ts" not in index
     assert "api.generated.ts" not in index
@@ -434,23 +448,25 @@ def test_index_keeps_graduated_row_absent_from_later_diff(tmp_path: Path) -> Non
     new = {"path": "src/new.go", "loc": 600, "ccn": 80, "commits": 4}
     new_later = {"path": "src/new.go", "loc": 650, "ccn": 85, "commits": 6}
 
+    scored = _scored(repo, "src/legacy.go", "src/new.go")
+
     # Run one: legacy graduates, new enters.
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(_stats([legacy])))
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(_stats([new])))
-    build_run_context(repo_root=repo, run_date="2026-05-29")
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(_stats([legacy])), encoding="utf-8")
+    (assess_dir / "complexity-stats.json").write_text(json.dumps({**_stats([new]), "files": scored}), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-29")
     index_one = (assess_dir / "index.md").read_text(encoding="utf-8")
     assert "graduated" in next(r for r in index_one.splitlines() if "src/legacy.go" in r)
 
     # Run two: new persists; legacy is in neither top_hotspots nor graduated.
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(_stats([new])))
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(_stats([new_later])))
-    build_run_context(repo_root=repo, run_date="2026-06-05")
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(_stats([new])), encoding="utf-8")
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(_stats([new_later])), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-06-05")
     index_two = (assess_dir / "index.md").read_text(encoding="utf-8")
     legacy_row = next(r for r in index_two.splitlines() if "src/legacy.go" in r)
     assert "| graduated |" in legacy_row
     assert "2026-05-29" in legacy_row  # last seen stays at the run that saw it
 
-    page = (assess_dir / "hotspots" / f"{slug_for_path('src/new.go')}.md").read_text()
+    page = (assess_dir / "hotspots" / f"{slug_for_path('src/new.go')}.md").read_text(encoding="utf-8")
     history = page.split("## History across runs", 1)[1].split("##", 1)[0]
     rows = [r for r in history.splitlines() if r.startswith("| 2026-")]
     assert [r.split(" | ")[0] for r in rows] == ["| 2026-05-29", "| 2026-06-05"]
@@ -483,9 +499,11 @@ def _run(repo: Path, top: list[dict], day: str, **extra: object) -> dict:
     assess_dir = repo / ".assess"
     current = assess_dir / "complexity-stats.json"
     if current.exists():
-        (assess_dir / "complexity-stats.prior.json").write_text(current.read_text())
-    current.write_text(json.dumps({**_stats(top), **extra}))
-    return build_run_context(repo_root=repo, run_date=day)
+        (assess_dir / "complexity-stats.prior.json").write_text(current.read_text(encoding="utf-8"), encoding="utf-8")
+    # Scores every source file on disk; a test of an unscored file passes its own `files`.
+    scored = [{"path": p.relative_to(repo).as_posix()} for p in sorted(repo.rglob("*.go"))]
+    current.write_text(json.dumps({**_stats(top), "files": scored, **extra}), encoding="utf-8")
+    return build_and_publish_run(repo_root=repo, run_date=day)
 
 
 def _index_row(assess_dir: Path, path: str) -> str | None:
@@ -521,36 +539,38 @@ def test_index_row_for_path_graduated_in_an_earlier_run(tmp_path: Path) -> None:
 
 
 def test_index_row_for_deleted_file(tmp_path: Path) -> None:
-    """The run that drops a deleted file counts it graduated, as diff.graduated
-    does, while its page is retired; every later run carries the page's
-    retired status."""
+    """The run that drops a deleted file retires it, never counting it
+    graduated (#1774), and every later run carries that row."""
     hot = {"path": "src/hot.go", "loc": 900, "ccn": 90, "commits": 9}
     repo, assess_dir = _absent_repo(tmp_path, hot["path"])
     _run(repo, [hot, _KEEP], "2026-06-01")
     _seeded(assess_dir, hot["path"])
     (repo / hot["path"]).unlink()
     ctx = _run(repo, [_KEEP], "2026-06-08")
-    assert [g["path"] for g in ctx["diff_detail"]["graduated"]] == [hot["path"]]
+    assert ctx["diff_detail"]["graduated"] == []
+    assert [g["path"] for g in ctx["diff_detail"]["retired"]] == [hot["path"]]
     row = _index_row(assess_dir, hot["path"])
-    assert row is not None and "| graduated |" in row
+    assert row is not None and "| 2026-06-01 | retired - file deleted |" in row
     _run(repo, [_KEEP], "2026-06-15")
     row = _index_row(assess_dir, hot["path"])
-    assert row is not None and "| retired - file deleted |" in row
+    assert row is not None and "| 2026-06-01 | retired - file deleted |" in row
 
 
 def test_index_row_for_file_excluded_by_config_after_finalized_run(tmp_path: Path) -> None:
-    """A config exclude after a run on another day is outside #356: the core
-    counts the file graduated, and later runs carry it as graduated."""
+    """A config exclude after a run on another day is outside #356: the file
+    is still there but not scored, so it reads "not measured" (#1774)."""
     hot = {"path": "vendor/fin.go", "loc": 900, "ccn": 90, "commits": 9}
     repo, assess_dir = _absent_repo(tmp_path, hot["path"])
     _run(repo, [hot, _KEEP], "2026-06-01")
     _seeded(assess_dir, hot["path"])
-    (assess_dir / "config.toml").write_text('exclude_dirs = ["vendor"]\n')
-    ctx = _run(repo, [_KEEP], "2026-06-08")
-    assert [g["path"] for g in ctx["diff_detail"]["graduated"]] == [hot["path"]]
-    _run(repo, [_KEEP], "2026-06-15")
+    (assess_dir / "config.toml").write_text('exclude_dirs = ["vendor"]\n', encoding="utf-8")
+    kept = {"files": [{"path": "src/keep.go"}]}
+    ctx = _run(repo, [_KEEP], "2026-06-08", **kept)
+    assert ctx["diff_detail"]["graduated"] == []
+    assert [g["path"] for g in ctx["diff_detail"]["not_measured"]] == [hot["path"]]
+    _run(repo, [_KEEP], "2026-06-15", **kept)
     row = _index_row(assess_dir, hot["path"])
-    assert row is not None and "| 2026-06-08 | graduated |" in row
+    assert row is not None and "| 2026-06-01 | not measured |" in row
 
 
 def test_index_drops_file_excluded_before_finalize(tmp_path: Path) -> None:
@@ -562,7 +582,7 @@ def test_index_drops_file_excluded_before_finalize(tmp_path: Path) -> None:
     _run(repo, [_KEEP], "2026-06-01")
     _run(repo, [hot, _KEEP], "2026-06-08")  # flags gen/big.go, never finalized
     _seeded(assess_dir, hot["path"])
-    (assess_dir / "config.toml").write_text('exclude_dirs = ["gen"]\n')
+    (assess_dir / "config.toml").write_text('exclude_dirs = ["gen"]\n', encoding="utf-8")
     ctx = _run(repo, [_KEEP], "2026-06-08")
     assert ctx["retired_excluded_hotspots"] == [hot["path"]]
     assert _index_row(assess_dir, hot["path"]) is None
@@ -596,7 +616,7 @@ def test_every_live_hotspot_page_has_an_index_row(tmp_path: Path) -> None:
     including one orphaned from the index by an older writer, has a row."""
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
-    (repo / "src" / "orphan.go").write_text("package main\n")
+    (repo / "src" / "orphan.go").write_text("package main\n", encoding="utf-8")
     assess_dir = repo / ".assess"
     assess_dir.mkdir()
     write_hotspot_page(
@@ -604,10 +624,10 @@ def test_every_live_hotspot_page_has_an_index_row(tmp_path: Path) -> None:
         last_seen="2026-02-01", status="graduated", loc=300, ccn=40, commits=2,
         has_tests=None, briefing="x", actions="- y",
     )
-    (assess_dir / "index.md").write_text("# Assess Wiki Index\n\n| File |\n")
+    (assess_dir / "index.md").write_text("# Assess Wiki Index\n\n| File |\n", encoding="utf-8")
     (assess_dir / "complexity-stats.json").write_text(json.dumps(_stats(
-        [{"path": "src/foo.go", "loc": 500, "ccn": 20, "commits": 5}])))
-    build_run_context(repo_root=repo, run_date="2026-06-05")
+        [{"path": "src/foo.go", "loc": 500, "ccn": 20, "commits": 5}])), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-06-05")
 
     index = (assess_dir / "index.md").read_text(encoding="utf-8")
     for page in (assess_dir / "hotspots").glob("*.md"):
@@ -630,14 +650,39 @@ def test_hotspot_page_names_worst_function_and_aggregate(tmp_path: Path) -> None
          "max_fn_ccn": 8.0, "max_fn_name": "test_scan"},
         {"path": "src/b.go", "loc": 400, "ccn": 30, "commits": 2,
          "max_fn_ccn": None, "max_fn_name": None},
-    ])))
-    build_run_context(repo_root=repo, run_date="2026-06-05")
+    ])), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-06-05")
     hot = assess_dir / "hotspots"
-    a = (hot / f"{slug_for_path('src/a.py')}.md").read_text()
-    b = (hot / f"{slug_for_path('src/b.go')}.md").read_text()
+    a = (hot / f"{slug_for_path('src/a.py')}.md").read_text(encoding="utf-8")
+    b = (hot / f"{slug_for_path('src/b.go')}.md").read_text(encoding="utf-8")
     assert "| Cyclomatic complexity (file aggregate) | 159 |" in a
     assert "| Worst function | `test_scan` (8) |" in a
     assert "aggregate cyclomatic complexity 159 (worst function `test_scan` 8)" in a
     assert "file max" not in a and "max cyclomatic" not in a
     assert "Worst function" not in b
     assert "aggregate cyclomatic complexity 30, " in b
+
+
+def test_core_briefing_claims_no_refinement(tmp_path: Path) -> None:
+    """The core writes no claim that a model refined the briefing (#1777): finalize
+    fills actions for only some pages, so the claim is false on the rest. The
+    briefing also ends on its last sentence, with no trailing space."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assess_dir = repo / ".assess"
+    assess_dir.mkdir()
+    (assess_dir / "complexity-stats.json").write_text(json.dumps({
+        "files_scored": 10, "loc": {"p50": 10, "p95": 30, "max": 50},
+        "ccn": {"p50": 1, "p95": 3, "max": 5},
+        "top_hotspots": [
+            {"path": "src/foo.go", "loc": 500, "ccn": 20, "commits": 15},
+        ],
+        "top_complex": [{"path": "src/foo.go", "ccn": 20}],
+        "top_large": [{"path": "src/foo.go", "loc": 500}],
+    }), encoding="utf-8")
+    build_and_publish_run(repo_root=repo, run_date="2026-05-22")
+
+    content = next((assess_dir / "hotspots").iterdir()).read_text(encoding="utf-8")
+    assert "refined" not in content.lower()
+    assert "assess_finalize" not in content
+    assert "15 commits in churn window.\n" in content

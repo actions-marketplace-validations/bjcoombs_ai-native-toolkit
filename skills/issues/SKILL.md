@@ -2,7 +2,7 @@
 name: issues
 disable-model-invocation: true
 description: GitHub-issue marathon - triage open issues, then run agent-ready ones to merge with Agent Teams
-argument-hint: "[scope-label] (optional - narrows which open issues are considered; default: all open issues)"
+argument-hint: "[scope-label | issue-number] (optional - a label narrows which open issues are considered; a number works that one issue; default: all open issues)"
 ---
 
 <!-- floor:cold-verify-completion -->
@@ -10,7 +10,9 @@ argument-hint: "[scope-label] (optional - narrows which open issues are consider
 # GitHub Issue Marathon
 
 > Thin orchestrator. Triages open issues, then delegates execution of `agent-ready` issues
-> to the marathon skill (same engine as `/tm`).
+> to the marathon skill.
+
+**Windows:** run the bash blocks below in Git Bash, which ships with Git for Windows. Installs, PATH notes and the make-free commands are in the [Windows setup guide](../../docs/windows.md).
 
 ## Configuration
 
@@ -21,7 +23,7 @@ names, with defaults:
 - In-progress label: `in-progress`
 - Issue exclude labels: (none)
 
-Also read base branch, required approvals, and bot-reviewer rules (shared with `/tm`).
+Also read base branch, required approvals, and bot-reviewer rules.
 
 ## Phase 0: Capability Detection
 
@@ -30,6 +32,8 @@ echo $CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS   # set $TEAMS_AVAILABLE (true if "1"
 ```
 
 ## Routing
+
+A bare issue number in `$ARGUMENTS` (`/issues 1234`) is **Single-item mode**: skip the rest of Routing and follow `references/single-item.md` (relative to this skill dir), whose mode script is `${CLAUDE_SKILL_DIR}/scripts/single_item.py`.
 
 ```bash
 ORG=$(gh repo view --json owner --jq '.owner.login')
@@ -63,16 +67,18 @@ this order, and every write it makes shows up in the report the human approves:
    collisions as edges or hot-file notes.
 4. **Size by Judgment** - decide one PR or several, and propose any decomposition.
 5. **Dependency Authoring** - write the ordering as native `blocked_by` edges.
-6. **Triage Report** - apply every label write at once, then render labels, decomposition
+6. **Readiness Check** - run the definition-of-ready checks over every candidate.
+7. **Triage Report** - apply every label write at once, then render labels, decomposition
    tree, execution order, overlaps; STOP.
 
-An issue is `agent-ready` only when it survives all of steps 2 to 4: clear after research,
-no unresolved overlap, and sized to one PR (or approved as a decomposed parent). Everything
-else stays or becomes `needs-triage`. Research and sizing read widely, so fan them out with
+An issue is `agent-ready` only when it survives all of steps 2 to 4 and passes the Readiness
+Check: clear after research, no unresolved overlap, sized to one PR (or approved as a
+decomposed parent), and no definition-of-ready item failed. Everything else stays or becomes
+`needs-triage`. Research and sizing read widely, so fan them out with
 subagents (the `Agent` tool); never teammates.
 
-Steps 1 to 4 decide the label of each issue that exists at the start of the pass but do not
-write it: the verdict needs all four inputs, so every `agent-ready` / `needs-triage` label change
+Steps 1 to 4 and the Readiness Check decide the label of each issue that exists at the start
+of the pass but do not write it: the verdict needs all five inputs, so every `agent-ready` / `needs-triage` label change
 on those issues happens in one write at the Triage Report step. Creating an approved
 decomposition is a separate phase after approval that labels its own children and parent (see
 Size by Judgment). An interrupted pass therefore never leaves an issue `agent-ready` while it overlaps an open
@@ -183,6 +189,15 @@ Every split and every deliberate non-split carries a one-line reason in the tria
 reason a reader can disagree with ("one file, one reviewer sitting" or "schema change must land
 before the two consumers"). No hierarchy is created without a reason.
 
+Record the size of each issue left whole as a comment whose first line is the definition of
+ready's size marker, then the same one-line reason, so the Readiness Check and the refiner read
+one size. Skip the comment when the newest marker, or a body `Size:` line with no marker after it,
+already records the same points. The newest marker wins, so a resize is a new comment:
+
+```bash
+gh issue comment <N> --body "$(printf '<!-- refine:size %s -->\n%s' <P> '<one-line reason>')"
+```
+
 When decomposition is warranted:
 1. **Propose, then wait for approval.** Show the decomposition tree (parent, each child's scope,
    the reason for the split, and the child order) in the triage report, and persist the same
@@ -233,57 +248,49 @@ behind an open PR is not an edge (PR-as-blocker is unsupported); that is the Ove
 call. Render the resulting order in the report as waves, so the human approves the sequence and
 not just the membership.
 
-### Triage Report
+### Readiness Check
 
-Apply the label verdicts from steps 1 to 4 in one sequential write per issue (never parallel
-background writes), then **report and STOP** (mirrors `/tm` planning):
+The definition of ready (`docs/contributing/definition-of-ready.md` in the target repository,
+or the toolkit's copy when it has none) is the one checklist `/issues` and the refiner apply.
+Run the refiner's deterministic checks once, after the size markers and edges above are
+written, rather than reading the checklist by eye:
 
 ```bash
-gh issue edit <N> --remove-label "needs-triage" --add-label "agent-ready"   # clear, no overlap, one PR
-gh issue edit <N> --add-label "needs-triage"                                # research left a call, or overlap
+: "${CLAUDE_PLUGIN_ROOT:=.}"   # unset outside an installed plugin: fall back to the current checkout
+VERDICT=$(mktemp); echo "VERDICT=$VERDICT"   # shell variables do not survive between Bash calls
+python3 "${CLAUDE_PLUGIN_ROOT}/skills/refine/scripts/refine.py" --repo "$ORG/$REPO" --dry-run --out "$VERDICT"
+```
+
+The script is read-only. Exit 2 is a usage or definition error and exit 3 a failed `gh` read:
+report it and stop before any label write. Each issue's entry in `$VERDICT` carries a
+`verdict`, its `reasons` and a `checklist` of items with a `status`:
+
+- **`not_ready`** - an item the script settles failed (missing sections, oversize with no
+  sub-issues, an unrecorded blocker, an open-PR overlap, an exact duplicate). The verdict is
+  `needs-triage`, whatever steps 2 to 4 decided; name the reasons in the report.
+- **`needs_judgement`** or **`ready`** - each `needs_judgement` item is decided by the step
+  that owns it: `no-open-question` and `criteria-checkable` by the Research Pass (a criterion
+  that names no command or test is a question), `sized` by Size by Judgment, and
+  `blockers-recorded` by Dependency Authoring. The issue is `agent-ready` only when every one
+  holds.
+
+Script results are final: triage never overrides a `fail`, and an item it cannot settle keeps
+the issue `needs-triage`.
+
+### Triage Report
+
+Apply the label verdicts from steps 1 to 4 and the Readiness Check in one sequential write per issue (never parallel
+background writes), then **report and STOP**:
+
+```bash
+gh issue edit <N> --remove-label "needs-triage" --add-label "agent-ready"   # clear, no overlap, one PR, checklist holds
+gh issue edit <N> --add-label "needs-triage"                                # research left a call, overlap, or a failed item
 ```
 
 An issue proposed for decomposition gets `needs-triage` (its proposal comment is the record) until the
 decomposition is approved and created.
 
-```
-## Issue Triage: <org>/<repo>
-
-Tagged agent-ready: #12, #15, #18
-Tagged needs-triage:
-- #20, #21: research posted (Needs your call: 1 each)
-- #22: overlaps open PR #40 (both edit skills/issues/SKILL.md); after it merges: <what remains>
-Promoted on confirmation: #19 (reading A folded into the issue body)
-
-Sizing:
-- #12: one PR - single module, reviewable in one sitting
-- #15: one PR - splitting the doc and test changes would only add ceremony
-- #30: decompose (pending approval) - migration must land before the two consumers
-  #30 parent: <deliverable acceptance criteria> (verification unit)
-  ├─ child A: schema migration          (one PR)
-  ├─ child B: consumer X, blocked by A  (one PR)
-  └─ child C: consumer Y, blocked by A  (one PR)
-
-Dependencies authored:
-- #18 blocked by #15 - #15 adds the config key #18 reads
-
-Execution order:
-  Wave 1: #12, #15, child A
-  Wave 2: #18, child B, child C
-  After children merge: #30 parent verification
-
-Overlaps:
-- #22 <-> PR #40: skills/issues/SKILL.md (held as needs-triage)
-- #12 <-> #15: README.md (additive, left parallel)
-
-Approve the decomposition of #30 and the execution order? Reply to proceed (this creates the
-sub-issues), or re-run /issues to begin on the agent-ready issues.
-```
-
-With no decomposition proposed, the report ends instead with:
-```
-OK to start on the agent-ready issues in this execution order? Re-run /issues to begin, or reply to proceed.
-```
+Render the report in the layout of `references/triage-report.md` (relative to this skill dir), which also gives the closing line for a pass that proposes no decomposition.
 
 Do NOT spawn teammates in triage mode.
 
@@ -293,8 +300,8 @@ Do NOT spawn teammates in triage mode.
 
 Before starting the marathon run, before the first issue is decomposed, invoke
 the acceptance-contract start gate. Enforcement is source-agnostic: a gate
-reachable only via `/tm` would make `/issues` the pressure valve that routes work
-around the contract, so `/issues` carries the same obligation. The run identifier
+reachable from only one work source would make every other source the pressure valve
+that routes work around the contract, so `/issues` carries the obligation itself. The run identifier
 is the issue-queue identifier - the label/milestone slug for this queue, e.g.
 `issues-<label>` (`issues-agent-ready` when no scope filter narrows it).
 
@@ -318,6 +325,10 @@ including for a heterogeneous issue queue:
 - **Neither** - non-zero exit. Do NOT start the run: author a contract for the
   queue's deliverable and freeze it (`${CLAUDE_PLUGIN_ROOT}/scripts/contract/freeze.py`), or record a
   signed skip first.
+
+When the refiner drafts the contract (`docs/refine.md`, "Contract draft"),
+merging its pull request approves it; the gate refuses a drafted contract that
+is not on the default branch, or that was frozen at a different hash.
 
 The exit-side gates are owned by the marathon skill, not this command. Marathon
 routes every verifier spawn through `${CLAUDE_PLUGIN_ROOT}/scripts/contract/spawn_verifier.py` (the
@@ -386,33 +397,7 @@ Supply the marathon skill's adapter as:
 
 ### Dependency and Sub-issue API
 
-Paths are relative to `repos/{o}/{r}` (owner and repository). Every id these endpoints
-take is the **numeric REST id** from `gh api repos/{o}/{r}/issues/{n} --jq .id`, NOT the
-GraphQL node id that `gh issue view --json id` returns (that one 422s). Pass ids with typed
-`-F`, not `-f`, so they are sent as integers.
-
-Dependencies (ordering - what the marathon DAG consumes):
-
-```bash
-gh api repos/{o}/{r}/issues/{n}/dependencies/blocked_by                 # list blockers
-gh api repos/{o}/{r}/issues/{n}/dependencies/blocking                   # reverse direction
-BLOCKER_ID=$(gh api repos/{o}/{r}/issues/{m} --jq '.id')                # numeric REST id, NOT node id
-gh api repos/{o}/{r}/issues/{n}/dependencies/blocked_by \
-  --method POST -F issue_id="$BLOCKER_ID"                               # issue n is blocked by m
-gh api repos/{o}/{r}/issues/{n}/dependencies/blocked_by/{id} --method DELETE   # {id} = numeric REST id
-```
-
-Sub-issues (decomposition with rollup, distinct from ordering):
-
-```bash
-gh api repos/{o}/{r}/issues/{n}/sub_issues                              # list children
-gh api repos/{o}/{r}/issues/{n}/sub_issues --method POST -F sub_issue_id={id}
-gh api repos/{o}/{r}/issues/{n}/sub_issue --method DELETE -F sub_issue_id={id}   # singular path
-gh api repos/{o}/{r}/issues/{n}/sub_issues/priority --method PATCH -F sub_issue_id={id} -F after_id={id}
-```
-
-Constraints: one parent per issue, about 8 nesting levels, about 100 children per parent;
-the parent's `sub_issues_summary` field carries the rollup progress.
+The REST calls for dependency edges and sub-issues, with the numeric-id rule and the API limits, are in `references/github-issue-api.md` (relative to this skill dir); read it before you list, write or delete an edge or a sub-issue.
 
 sub-issues roll up progress; only `blocked_by` edges order the marathon DAG.
 

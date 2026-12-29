@@ -20,6 +20,7 @@ import pytest
 
 import lib.test_pressure as tp
 from lib.test_pressure import mutation, mutmut3
+from assess_test_support import TOOLKIT_ROOT
 
 
 def _write(root: Path, rel: str, text: str = "") -> None:
@@ -225,6 +226,126 @@ def test_reason_falls_back_to_the_first_failing_test(tmp_path: Path) -> None:
         "FAILED tests/test_doc_graph.py::test_empty_repo - Asser...")
 
 
+_LONG_ID = "tests/test_parser_suite.py::test_" + "very_long_case_name_" * 12
+
+
+def _cut_summary_output(scratch: Path, message: str) -> str:
+    """pytest output whose short summary was cut to the terminal width, with
+    the full exception on the traceback's ``E`` line (issue #1763)."""
+    return (
+        f"____ {_LONG_ID.rsplit('::', 1)[1]} ____\n"
+        "\n"
+        "    def test_x():\n"
+        ">       parse(None)\n"
+        "\n"
+        f"{scratch}/repo/mutants/tests/test_parser_suite.py:12: \n"
+        "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _\n"
+        "\n"
+        "    def parse(src):\n"
+        ">       return src.tokens\n"
+        f"E       AttributeError: {message}\n"
+        "\n"
+        f"{scratch}/repo/mutants/src/parser.py:4: AttributeError\n"
+        "=========================== short test summary info ============================\n"
+        f"FAILED {_LONG_ID} - Attribute...\n"
+        "FAILED tests/test_other.py::test_b - Asser...\n"
+        "failed to collect stats. runner returned 1\n")
+
+
+def test_reason_recovers_the_exception_a_cut_summary_hides(tmp_path: Path) -> None:
+    """The summary line ends ``- Attribute...``; the stored reason carries the
+    full ``AttributeError`` from the traceback, ahead of the test id, and no
+    scratch or home path."""
+    home = tmp_path / "home" / "bob"
+    message = (f"'NoneType' object has no attribute 'tokens' "
+               f"(loaded from {home}/.cache/parser.cfg)")
+    proc = subprocess.CompletedProcess(
+        ["mutmut", "run"], 1, stdout=_cut_summary_output(tmp_path, message), stderr="")
+
+    got = mutmut3._no_records_reason("mutmut", proc, scratch=tmp_path / "repo",
+                                     labels={tmp_path: "<scratch>", home: "~"})
+
+    detail = got.split(": ", 1)[1]
+    assert detail.startswith(
+        "failed to collect stats. runner returned 1; first failure: "
+        "AttributeError: 'NoneType' object has no attribute 'tokens' "
+        "(loaded from ~/.cache/parser.cfg) (FAILED tests/test_parser_suite.py::test_")
+    assert detail.endswith("...)")
+    assert len(detail) == mutmut3._MAX_REASON_DETAIL
+    assert str(tmp_path) not in got and "Attribute..." not in got
+
+
+def test_a_long_exception_message_takes_the_budget_before_the_test_id(
+        tmp_path: Path) -> None:
+    proc = subprocess.CompletedProcess(
+        ["mutmut", "run"], 1, stdout=_cut_summary_output(tmp_path, "x" * 400), stderr="")
+    detail = mutmut3._no_records_reason("mutmut", proc).split(": ", 1)[1]
+    assert detail.startswith(
+        "failed to collect stats. runner returned 1; first failure: AttributeError: xxx")
+    assert len(detail) == mutmut3._MAX_REASON_DETAIL
+    assert "FAILED" not in detail
+
+
+def test_a_cut_summary_with_no_matching_exception_line_stays_as_printed() -> None:
+    """An ``E`` line for another exception type is not taken for the cut one."""
+    out = ("E   ValueError: bad value\n"
+           "FAILED tests/test_a.py::test_x - Attribute...\n"
+           "failed to collect stats. runner returned 1\n")
+    proc = subprocess.CompletedProcess(["mutmut", "run"], 1, stdout=out, stderr="")
+    assert mutmut3._no_records_reason("mutmut", proc).endswith(
+        "first failure: FAILED tests/test_a.py::test_x - Attribute...")
+
+
+def test_an_empty_cut_text_matches_no_exception_line() -> None:
+    """pytest prints ``- ...`` when only the ellipsis fits; that empty prefix
+    must not pick up an unrelated exception."""
+    out = ("____ test_x ____\n"
+           "E   ValueError: unrelated\n"
+           "FAILED tests/test_a.py::test_x - ...\n"
+           "failed to collect stats. runner returned 1\n")
+    proc = subprocess.CompletedProcess(["mutmut", "run"], 1, stdout=out, stderr="")
+    assert mutmut3._no_records_reason("mutmut", proc).endswith(
+        "first failure: FAILED tests/test_a.py::test_x - ...")
+
+
+def test_the_exception_comes_from_the_cited_tests_own_section() -> None:
+    """pytest prints ERRORS before FAILURES but lists FAILED first in the
+    short summary: a setup error with the same cut prefix is not reported
+    against the failed test."""
+    out = ("=================================== ERRORS ===================================\n"
+           "____ ERROR at setup of test_y ____\n"
+           "E   AttributeError: fixture db has no attribute conn\n"
+           "================================== FAILURES ==================================\n"
+           "____ TestParse.test_x ____\n"
+           "E   AttributeError: 'NoneType' object has no attribute 'tokens'\n"
+           "=========================== short test summary info ============================\n"
+           "FAILED tests/test_a.py::TestParse::test_x - Attribute...\n"
+           "ERROR tests/test_a.py::test_y - Attribute...\n"
+           "failed to collect stats. runner returned 1\n")
+    proc = subprocess.CompletedProcess(["mutmut", "run"], 1, stdout=out, stderr="")
+    assert mutmut3._no_records_reason("mutmut", proc).endswith(
+        "first failure: AttributeError: 'NoneType' object has no attribute 'tokens' "
+        "(FAILED tests/test_a.py::TestParse::test_x)")
+    no_own_section = out.replace("____ TestParse.test_x ____\n", "")
+    proc = subprocess.CompletedProcess(["mutmut", "run"], 1, stdout=no_own_section,
+                                       stderr="")
+    assert mutmut3._no_records_reason("mutmut", proc).endswith(
+        "first failure: FAILED tests/test_a.py::TestParse::test_x - Attribute...")
+
+
+def test_a_chained_exception_reports_the_outermost_one() -> None:
+    """pytest prints a chain innermost first; the summary cites the last."""
+    out = ("____ test_x ____\n"
+           "E   ValueError: inner\n"
+           "The above exception was the direct cause of the following exception:\n"
+           "E   ValueError: outer problem here\n"
+           "FAILED tests/test_a.py::test_x - ValueErr...\n"
+           "failed to collect stats. runner returned 1\n")
+    proc = subprocess.CompletedProcess(["mutmut", "run"], 1, stdout=out, stderr="")
+    assert mutmut3._no_records_reason("mutmut", proc).endswith(
+        "first failure: ValueError: outer problem here (FAILED tests/test_a.py::test_x)")
+
+
 def test_reason_does_not_repeat_the_detail() -> None:
     proc = subprocess.CompletedProcess(
         ["mutmut", "run"], 1, stdout="",
@@ -284,10 +405,93 @@ def test_labels_stop_at_a_separator_and_skip_a_root_home(tmp_path: Path) -> None
         "ImportError: x (/home/u/a.py) (/home/u2/b.py)")
 
 
+@pytest.mark.parametrize(("line", "scrubbed"), [
+    ("cwd is /home/bob now", "cwd is ~ now"),            # whitespace follows
+    ("HOME=/home/bob", "HOME=~"),                       # end of the text follows
+    ("'/home/bob'", "'~'"),                             # a quote follows
+    ("(/home/bob)", "(~)"),                             # a bracket follows
+    ("in /home/bob: no such file", "in ~: no such file"),
+    ("No such file: /home/bob.", "No such file: ~."),   # a sentence's full stop follows
+    ("cwd /home/bob. Retrying", "cwd ~. Retrying"),
+    ("Scanning /home/bob...", "Scanning ~..."),         # an ellipsis follows
+    ("cwd /home/bob..", "cwd ~.."),
+    ("/home/bob/a.py", "~/a.py"),                       # a separator follows
+])
+def test_a_label_cuts_a_bare_directory_at_any_boundary(line: str, scrubbed: str) -> None:
+    """A home path no separator follows still names the user, so it is cut
+    wherever the path segment ends (issue #978)."""
+    assert mutmut3._cut_prefix(line, Path("/home/bob"), "~") == scrubbed
+
+
+@pytest.mark.parametrize("line", [
+    "(/home/u2/b.py)", "cwd is /home/u2", "/home/u.bak", "/home/u-old/a.py", "/home/u~",
+])
+def test_a_label_leaves_a_longer_directory_name_alone(line: str) -> None:
+    """``/home/u`` is not cut out of a path whose segment carries on past it."""
+    assert mutmut3._cut_prefix(line, Path("/home/u"), "~") == line
+
+
+def test_a_bare_home_is_cut_from_the_stored_reason() -> None:
+    proc = subprocess.CompletedProcess(
+        ["m"], 1, stdout="", stderr="RuntimeError: cwd is '/home/bob' (HOME=/home/bob)\n")
+    assert mutmut3._no_records_reason(
+        "mutmut", proc, labels={Path("/home/bob"): "~"}).endswith(
+        "RuntimeError: cwd is '~' (HOME=~)")
+
+
+def test_cut_prefix_cuts_either_separator_spelling(tmp_path: Path) -> None:
+    """Windows ``str(path)`` uses ``\\`` while a tool prints ``/`` (and the other
+    way round): both spellings of one directory are cut, and the rest of the
+    path reads with ``/`` (issue #964). Runs on every platform."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    back = scratch.as_posix().replace("/", "\\")
+    for spelling in (f"{scratch.as_posix()}/pkg/calc.py", f"{back}\\pkg\\calc.py",
+                     f"{back}/pkg\\calc.py"):
+        assert mutmut3._cut_prefix(f"bad input in {spelling}: x", scratch, None) == (
+            "bad input in pkg/calc.py: x")
+        assert mutmut3._cut_prefix(f"({spelling})", scratch, "<scratch>") == (
+            "(<scratch>/pkg/calc.py)")
+    assert mutmut3._cut_prefix(f"in {back}", scratch, None) == "in ."
+    assert mutmut3._cut_prefix(f"({back}2\\a.py)", scratch, "~") == f"({back}2\\a.py)"
+
+
+def test_cut_prefix_cuts_a_repr_spelling(tmp_path: Path) -> None:
+    """An OSError quotes its filename as a repr, doubling each Windows ``\\``:
+    the home and the scratch directory are cut from that spelling too."""
+    home, scratch = tmp_path / "bob", tmp_path / "scratch"
+    home.mkdir()
+    scratch.mkdir()
+
+    def repr_line(directory: Path) -> str:
+        doubled = directory.as_posix().replace("/", "\\\\")
+        return f"FileNotFoundError: [Errno 2] No such file: '{doubled}\\\\pkg\\\\a.py'"
+
+    assert mutmut3._cut_prefix(repr_line(home), home, "~") == (
+        "FileNotFoundError: [Errno 2] No such file: '~/pkg/a.py'")
+    assert mutmut3._cut_prefix(repr_line(scratch), scratch, None) == (
+        "FileNotFoundError: [Errno 2] No such file: 'pkg/a.py'")
+
+
+def test_cut_prefix_ignores_case_on_windows(tmp_path: Path, monkeypatch) -> None:
+    """Windows paths are case-insensitive, so ``c:\\users\\bob`` is the home
+    ``C:\\Users\\bob``; elsewhere case still counts."""
+    from lib.test_pressure import reason_paths
+    home = tmp_path / "Bob"
+    home.mkdir()
+    line = f"ImportError: x ({home.as_posix().upper()}/a.py)"
+    monkeypatch.setattr(reason_paths, "_case_insensitive", lambda: False)
+    assert mutmut3._cut_prefix(line, home, "~") == line
+    monkeypatch.setattr(reason_paths, "_case_insensitive", lambda: True)
+    assert mutmut3._cut_prefix(line, home, "~") == "ImportError: x (~/a.py)"
+    assert mutmut3._cut_prefix(f"in {home.as_posix().lower()}", home, None) == "in ."
+
+
+@pytest.mark.toolkit_repo
 def test_mutmut_pin_matches_the_weekly_workflow() -> None:
     """The uv runner's mutmut is the one the weekly mutation run uses, so the
     adapter's exit-code and key handling is the version CI exercises."""
-    workflow = Path(__file__).resolve().parents[3] / ".github/workflows/mutation.yml"
+    workflow = TOOLKIT_ROOT / ".github/workflows/mutation.yml"
     pins = set(re.findall(r"mutmut==[\d.]+", workflow.read_text(encoding="utf-8")))
     assert pins == {mutmut3._MUTMUT_PIN}
 

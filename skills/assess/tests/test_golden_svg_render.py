@@ -52,7 +52,7 @@ def _chroma(rgb: tuple[int, int, int]) -> int:
 
 def _git(repo: Path, *args: str, env: dict) -> None:
     subprocess.run(["git", "-C", str(repo), *args],
-                   check=True, capture_output=True, text=True, env=env)
+                   check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=env)
 
 
 def _git_env() -> dict:
@@ -80,7 +80,7 @@ def _run_script(script: str, repo: Path, out: Path, env: dict,
     result = subprocess.run(
         ["uv", "run", "--script", str(_SCRIPTS / script),
          str(repo), "-o", str(out), *extra],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
     )
     assert result.returncode == 0, (
         f"{script} failed (rc={result.returncode})\nstderr:\n{result.stderr}"
@@ -165,6 +165,21 @@ def test_treemap_per_rect_titles_carry_path_loc_ccn(treemap_svg):
     # The two complex files scored the known aggregate CCN 21.
     assert "ccn 21" in rects["hot.py"][1]
     assert "ccn 21" in rects["complex_stable.py"][1]
+
+
+def test_treemap_real_render_carries_data_attributes_and_its_scope(treemap_svg):
+    """#1358: the real pipeline writes each block's values as data attributes, the churn
+    window on the root, and scopes the SVG for inlining."""
+    import re
+
+    from test_diagram_scoping import scope_problems
+
+    assert scope_problems(treemap_svg, "assess-complexity-heatmap") == []
+    assert re.search(r'<svg [^>]*data-churn-window="[^"]+"', treemap_svg)
+    hot = re.search(r'<rect [^>]*data-path="hot.py"[^>]*>', treemap_svg)
+    assert hot and 'data-ccn="21"' in hot.group(0)
+    for key in ("data-loc", "data-tokens", "data-commits"):
+        assert re.search(rf'{key}="\d+"', hot.group(0)), key
 
 
 def test_treemap_ccn_maps_to_red_hue(treemap_svg):
@@ -275,6 +290,14 @@ def test_doc_graph_stylesheet_never_overrides_text_attributes(doc_graph_svg):
     assert overridden_text_attributes(doc_graph_svg) == []
 
 
+def test_doc_graph_is_scoped(doc_graph_svg):
+    """#1358: the doc graph's style, ids and references sit under its own scope."""
+    from test_diagram_scoping import scope_problems
+
+    assert 'id="assess-doc-graph-arrow"' in doc_graph_svg
+    assert scope_problems(doc_graph_svg, "assess-doc-graph") == []
+
+
 def test_doc_graph_per_node_labels_carry_path_and_staleness(doc_graph_svg):
     """Task 17: every node's <title> is an accessible label with the doc path
     and its staleness."""
@@ -308,7 +331,9 @@ def test_doc_graph_staleness_maps_to_red_hue(doc_graph_svg):
     # Exact golden lock (see fixture FIXTURE.md): oldest doc caps at darkest red,
     # same-day docs sit at the pale OrRd end.
     assert circles["old.md"]["fill"] == "#7f0000"
-    assert circles["README.md"]["fill"] == "#fff7ec"
+    # README.md owns src/app.py but has no code beside it, so its subject churn
+    # is 0 and it blends to grey (#822: a base doc reads its direct children).
+    assert circles["README.md"]["fill"] == "#d1d1d6"
     assert circles["guide.md"]["fill"] == "#fff7ec"
 
 
@@ -327,8 +352,8 @@ def test_doc_graph_unmeasured_node_is_hatched_not_a_measured_colour(tmp_path):
     _git(repo, "commit", "-q", "-m", "docs", env=env)
     svg = _run_script("doc-graph-svg.py", repo, tmp_path / "doc.svg", env)
     circles = _parse_circles(svg)
-    assert circles["notes.md"]["fill"] == "url(#unmeasured)"
-    assert '<pattern id="unmeasured"' in svg
+    assert circles["notes.md"]["fill"] == "url(#assess-doc-graph-unmeasured)"
+    assert '<pattern id="assess-doc-graph-unmeasured"' in svg
     assert ">not measured</text>" in svg
     assert "staleness not measured" in circles["notes.md"]["title"]
     assert "0d stale" not in circles["notes.md"]["title"]

@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _SKIP_PATTERN = re.compile(
     r"^[ \t]*<!-- chat-skip:start -->.*?^[ \t]*<!-- chat-skip:end -->\n?",
@@ -156,7 +156,7 @@ def localize_cross_skill_links(target_root: Path) -> None:
         text = md.read_text("utf-8")
         text = _CROSS_SKILL_LINK.sub(_link, text)
         text = _CROSS_SKILL_PATH.sub(_path, text)
-        md.write_text(text, "utf-8")
+        md.write_text(text, "utf-8", newline="\n")
 
 
 def strip_frontmatter(text: str) -> str:
@@ -172,6 +172,17 @@ def strip_frontmatter(text: str) -> str:
     return text[m.end():].lstrip("\n")
 
 
+def _write_generated(target_root: Path, generated_files: dict[str, str]) -> None:
+    """Write each generated file's text under *target_root*, refusing a path outside it."""
+    for rel_dest, text in generated_files.items():
+        dest_path = PurePosixPath(rel_dest)
+        if dest_path.is_absolute() or ".." in dest_path.parts or Path(rel_dest).anchor:
+            raise ValueError(f"generated_files dest must be a relative path within the skill root (got {rel_dest!r})")
+        dest = target_root / dest_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+
+
 def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly; ccn 17, ratchet target
     skill_source_dir: Path,
     out_zip: Path,
@@ -180,6 +191,7 @@ def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly
     replacements: dict[str, str],
     exclude_dirs: frozenset[str] = frozenset({"tests"}),
     bundle_files: dict[str, Path] | None = None,
+    generated_files: dict[str, str] | None = None,
 ) -> list[str]:
     """
     Transform *skill_source_dir* and write a standalone ZIP to *out_zip*.
@@ -195,6 +207,11 @@ def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly
     the ZIP) to source ``Path`` objects somewhere on disk. Markdown bundled
     files have their YAML frontmatter stripped so the body reads as plain
     methodology rather than Claude-Code-agent metadata.
+
+    ``generated_files`` maps destination paths (relative to the skill root inside
+    the ZIP) to text the build writes there, UTF-8 with LF endings, after the
+    source tree and ``bundle_files`` (so it wins over a same-named source file).
+    The assess skill's ``plugin-version.json`` is one (#1166).
     """
     effective_excludes = exclude_dirs | REQUIRED_EXCLUDES
     staging = out_zip.parent / f"_staging_{standalone_name}"
@@ -213,16 +230,18 @@ def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly
         dest = target_root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         if src.suffix == ".md":
-            dest.write_text(_transform_md(src.read_text("utf-8"), replacements), "utf-8")
+            dest.write_text(_transform_md(src.read_text("utf-8"), replacements), "utf-8", newline="\n")
         else:
             shutil.copy2(src, dest)
 
     if bundle_files:
         for rel_dest, src_path in bundle_files.items():
             # Guard against config errors that would write outside the staging
-            # skill root: reject absolute paths and any '..' segments.
+            # skill root: reject absolute paths and any '..' segments. A ZIP
+            # path is POSIX, so "/etc/x" is absolute on Windows too.
             dest_path = Path(rel_dest)
-            if dest_path.is_absolute() or ".." in dest_path.parts:
+            if (dest_path.is_absolute() or dest_path.anchor
+                    or PurePosixPath(rel_dest).is_absolute() or ".." in dest_path.parts):
                 raise ValueError(
                     f"bundle_files dest must be a relative path within the skill "
                     f"root (got {rel_dest!r}); absolute paths and '..' segments are rejected"
@@ -240,9 +259,11 @@ def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly
                 # plugin-only script paths); without transforming them here they
                 # would survive into the ZIP and trip check_orphan_markers.
                 body = strip_frontmatter(src_path.read_text("utf-8"))
-                dest.write_text(_transform_md(body, replacements), "utf-8")
+                dest.write_text(_transform_md(body, replacements), "utf-8", newline="\n")
             else:
                 shutil.copy2(src_path, dest)
+
+    _write_generated(target_root, generated_files or {})
 
     skill_md = target_root / "SKILL.md"
     if skill_md.exists():
@@ -251,6 +272,7 @@ def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly
                 skill_md.read_text("utf-8"), standalone_name, standalone_description
             ),
             "utf-8",
+            newline="\n",
         )
 
     # After the full tree is staged (source + vendored bundle_files), rewrite any
@@ -263,14 +285,14 @@ def build_standalone_skill_zip(  # noqa: C901  # marker-transform + zip assembly
     issues: list[str] = []
     for md in sorted(target_root.rglob("*.md")):
         for problem in check_orphan_markers(md.read_text("utf-8")):
-            issues.append(f"{md.relative_to(staging)}: {problem}")
+            issues.append(f"{md.relative_to(staging).as_posix()}: {problem}")
 
     if not issues:
         out_zip.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
             for f in sorted(target_root.rglob("*")):
                 if f.is_file():
-                    zi = zipfile.ZipInfo(str(f.relative_to(staging)))
+                    zi = zipfile.ZipInfo(f.relative_to(staging).as_posix())
                     zi.date_time = (2026, 1, 1, 0, 0, 0)  # normalise mtime for determinism
                     zf.writestr(zi, f.read_bytes())
 

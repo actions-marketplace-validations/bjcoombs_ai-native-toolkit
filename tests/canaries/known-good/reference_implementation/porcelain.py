@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """porcelain - a small, deterministic repo-list normalizer (canary reference impl).
 
-Behaviour derived from this repo's real `ghsync --porcelain` contract
-(`tests/test_ghsync_porcelain.py`): the machine-parseable half of a tool must put
+Behaviour derived from this repo's real `reposync --porcelain` contract
+(`tests/test_reposync_porcelain.py`): the machine-parseable half of a tool must put
 *only* the payload on stdout (one item per line, no chatter, no prefix), send all
 informational output to stderr, and exit 0 on success. Downstream tooling parses
 stdout; humans read stderr.
@@ -68,4 +68,7 @@ def main(argv, stdin, stdout, stderr):
 
 
 if __name__ == "__main__":
+    # The payload is LF-terminated on every platform: parsers downstream split on
+    # "\n", and Windows text mode would otherwise write "\r\n".
+    sys.stdout.reconfigure(newline="\n")
     sys.exit(main(sys.argv, sys.stdin, sys.stdout, sys.stderr))

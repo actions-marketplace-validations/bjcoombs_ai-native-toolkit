@@ -172,3 +172,62 @@
 
 ---
 <!-- chain:08dc3a03e8e5e473 -->
+<!-- assess:run_id=20261120130057-2e2af36e artifact_schema_version=1.14.0 -->
+## 2026-11-20 (v1.225.0, run 2e2af36e)
+
+- **Files scored:** 326
+- **AI Readiness:** 7.5 / 8 (AI-Native)
+- **Instructions grade:** A
+- **Hotspot transitions:** 4 graduated, 1 regressed, 0 restructured, 4 new, 5 persistent
+- **Top action:** Extract the per-file branches of cmd_markers in scripts/floor_check.py (fn ccn 22) into named helpers in the same file, behind characterization tests
+
+[Full report](./assess-report.md)
+
+---
+<!-- chain:aa22539638f12da6 -->
+<!-- assess:run_id=20261120202111-d1e8fc2e artifact_schema_version=1.18.0 -->
+## 2026-11-20 (v2.0.0, run d1e8fc2e)
+
+- **Files scored:** 348
+- **AI Readiness:** 7.5 / 8 (AI-Native)
+- **Instructions grade:** A
+- **Hotspot transitions:** 1 graduated, 2 regressed, 0 restructured, 1 new, 7 persistent
+- **Top action:** Request independent review of scripts/floor_anchor.py tests against FLOOR.md / docs/floor-anchor-proof.md (same-commit tests)
+
+[Full report](./assess-report.md)
+
+---
+<!-- chain:0629f7131ea63e54 -->
+<!-- assess:run_id=20261124070603-7fa74e4a artifact_schema_version=1.43.0 -->
+## 2026-11-24 (v3.0.0, run 7fa74e4a)
+
+- Closed since last run: not known (log.md records an earlier run, but its run-context.json is not here)
+- Gates gained: not known (log.md records an earlier run, but its run-context.json is not here)
+- Gates lost: not known (log.md records an earlier run, but its run-context.json is not here)
+- Next blocker: none, every gate is held
+- **Files scored:** 1324
+- **Readiness:** Step 4 · all gates held
+- **Instructions grade:** A
+- **Hotspot transitions:** 5 graduated, 3 regressed, 0 restructured, 5 new, 2 persistent
+- **Top action:** Give the four # noqa: E402 suppressions in skills/assess/scripts/assess_report.py a recorded reason
+
+[Full report](./assess-report.md)
+
+---
+<!-- chain:5d6efc5403769315 -->
+<!-- assess:run_id=20261129115739-cca11864 artifact_schema_version=1.44.0 -->
+## 2026-11-29 (v4.1.0, run cca11864)
+
+- Closed since last run: 0
+- Gates gained: review evidence, linter in CI, boundary map
+- Gates lost: none
+- **Files scored:** 1065
+- **Readiness:** Step 2 · 5 practices fully in place · next: secrets guard
+- **Instructions grade:** A
+- **Hotspot transitions:** 6 graduated, 1 regressed, 0 restructured, 6 new, 3 persistent
+- **Top action:** Add a secrets hook to .pre-commit-config.yaml (gitleaks or detect-secrets), or a secrets scan step to CI.
+
+[Full report](./assess-report.md)
+
+---
+<!-- chain:fac7bc8956e72efa -->

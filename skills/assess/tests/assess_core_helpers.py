@@ -15,7 +15,7 @@ def _minimal_repo(tmp_path: Path) -> Path:
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 0, "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
-    }))
+    }), encoding="utf-8")
     return repo
 
 
@@ -27,15 +27,24 @@ _EMPTY_STATS = json.dumps({
 
 def _seed_assess(repo: Path) -> None:
     (repo / ".assess").mkdir(exist_ok=True)
-    (repo / ".assess" / "complexity-stats.json").write_text(_EMPTY_STATS)
+    (repo / ".assess" / "complexity-stats.json").write_text(_EMPTY_STATS, encoding="utf-8")
 
 
 # --- renamed and deleted history (rename map, pruned_finding_paths) ----------
 
 def _renamed_and_deleted_history(repo: Path, commit) -> None:
     """old/, other/ and gone/ co-change six times; then old/ -> new/ and gone/
-    is deleted, so the history names two directories that no longer exist."""
+    is deleted, so the history names two directories that no longer exist.
+    Each directory is a Python package, so the static import graph measures it
+    (a repository with no package reports ``structure`` unavailable). Each
+    package's ``__init__`` imports its own modules, so modularity is measured;
+    no import crosses a package, so the front-door ratio is null (#760)."""
     import subprocess
+    members = {"old": "x, y", "other": "z", "gone": "k"}
+    for d in ("old", "other", "gone"):
+        (repo / d).mkdir(parents=True, exist_ok=True)
+        (repo / d / "__init__.py").write_text(f"from . import {members[d]}\n",
+                                              encoding="utf-8")
     for i in range(1, 7):
         for d, stem in (("old", "x"), ("old", "y"), ("other", "z"), ("gone", "k")):
             f = repo / d / f"{stem}.py"
@@ -54,4 +63,4 @@ def _write_min_stats(assess_dir: Path) -> None:
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 0, "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
-    }))
+    }), encoding="utf-8")

@@ -29,8 +29,10 @@ from lib.run_context_types import (
     SurvivorDensity,
 )
 
+from .budget import budget_reason
 from .common import MUTATION_TIMEOUT, _iter_files, _read
-from .mutmut3 import _no_records_reason, _run_mutmut3
+from .failure_reason import _no_records_reason
+from .mutmut3 import _run_mutmut3
 # Re-exported: .github/workflows/mutation.yml scores CI runs with it from here.
 from .mutmut3 import _parse_mutmut3_meta as _parse_mutmut3_meta
 
@@ -359,7 +361,8 @@ def _mutmut_major_from_metadata(exe: str) -> int | None:
         proc = subprocess.run(
             [interpreter, "-c",
              "from importlib.metadata import version; print(version('mutmut'))"],
-            capture_output=True, text=True, timeout=15, check=False)
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=15, check=False)
     except (subprocess.TimeoutExpired, OSError):
         return None
     m = re.match(r"\s*(\d+)\.", proc.stdout or "")
@@ -376,7 +379,7 @@ def _mutmut_major_from_cli() -> int | None:
         with tempfile.TemporaryDirectory(prefix="assess-mutmut-probe-") as tmp:
             proc = subprocess.run(
                 ["mutmut", "--version"], cwd=tmp, capture_output=True,
-                text=True, timeout=30, check=False)
+                text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
     except (subprocess.TimeoutExpired, OSError):
         return None
     out = f"{proc.stdout or ''}\n{proc.stderr or ''}"
@@ -406,12 +409,15 @@ def _mutmut_major(exe: str | None) -> int | None:
 
 def run_bounded_mutation(repo_root: Path,
                          hot_files: Sequence[str | Path] | None = None,
-                         opt_in: bool = False) -> MutationRunResult:
+                         opt_in: bool = False,
+                         budget_seconds: float = MUTATION_TIMEOUT) -> MutationRunResult:
     """Time-boxed, opt-in mutation pass over the hottest files. Never raises.
 
     Mutation testing mutates source and *runs* the suite, so it is never part of
     a default read-only assessment - ``opt_in`` must be explicitly true. When
-    run, it is bounded by ``MUTATION_TIMEOUT`` and ``MAX_FILES_TO_MUTATE``.
+    run, it is bounded by ``budget_seconds`` (``[mutation] budget_seconds``,
+    default ``MUTATION_TIMEOUT``; ``budget.load_mutation_budget``) and
+    ``MAX_FILES_TO_MUTATE``; a run that spends the budget names the stage.
     Degrades gracefully: no tool on PATH -> ``{mutation_run: False, available:
     False}``; a timeout or crash -> the same with a ``reason``. ``mutation_run``
     is True only when the parser recovered mutant records: a tool that runs but
@@ -434,17 +440,18 @@ def run_bounded_mutation(repo_root: Path,
 
     scope = [str(f) for f in (hot_files or [])][:MAX_FILES_TO_MUTATE]
     if spec["tool"] == "mutmut" and (_mutmut_major(shutil.which("mutmut")) or 0) >= 3:
-        return _run_mutmut3(repo_root, scope)
+        return _run_mutmut3(repo_root, scope, budget_seconds)
     started = time.monotonic()
     try:
         proc = subprocess.run(
             spec["cmd"](repo_root, scope), cwd=str(repo_root),
-            capture_output=True, text=True, timeout=MUTATION_TIMEOUT, check=False,
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=budget_seconds, check=False,
         )
     except subprocess.TimeoutExpired:
         return {"mutation_run": False, "available": True, "tool": spec["tool"],
                 "scope": scope, "per_file": [],
-                "reason": f"exceeded {MUTATION_TIMEOUT}s timeout"}
+                "reason": budget_reason(budget_seconds, "mutation run")}
     except (OSError, FileNotFoundError) as e:  # pragma: no cover - defensive
         return {"mutation_run": False, "available": True, "tool": spec["tool"],
                 "scope": scope, "per_file": [], "reason": str(e)}
@@ -457,10 +464,10 @@ def run_bounded_mutation(repo_root: Path,
     # mutmut's stdout only lists survivors (no totals), so density can't be
     # derived from it. A second `mutmut junitxml` call reports every mutant -
     # giving real killed/survived/total per file. The two-step run shares the
-    # MUTATION_TIMEOUT budget; junitxml is best-effort and falls back to the
+    # mutation budget; junitxml is best-effort and falls back to the
     # survivor-only stdout parse on any failure or empty result.
     if spec["tool"] == "mutmut":
-        remaining = MUTATION_TIMEOUT - (time.monotonic() - started)
+        remaining = budget_seconds - (time.monotonic() - started)
         if remaining > 0:
             xml_per_file = _run_mutmut_junitxml(repo_root, remaining)
             if xml_per_file:
@@ -489,7 +496,8 @@ def _run_mutmut_junitxml(repo_root: Path, timeout: float) -> list[MutationFileRe
     try:
         proc = subprocess.run(
             ["mutmut", "junitxml"], cwd=str(repo_root),
-            capture_output=True, text=True, timeout=max(1.0, timeout), check=False,
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=max(1.0, timeout), check=False,
         )
     except (subprocess.TimeoutExpired, OSError):  # pragma: no cover - defensive
         return []

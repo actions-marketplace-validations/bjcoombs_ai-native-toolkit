@@ -13,14 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from lib.jvm_capabilities import (
+from lib.keyhole.jvm_capabilities import (
     count_used_undeclared,
     detect_build_system,
     detect_configured_plugins,
     parse_dependency_analyze,
     scan_jvm_capabilities,
 )
-from lib.liveness_scan import scan_liveness
+from lib.keyhole.liveness_scan import scan_liveness
 
 FIXTURE = Path(__file__).parent / "fixtures" / "maven_project"
 
@@ -232,6 +232,15 @@ def test_platform_wrapper_cordova_package_json_alone_is_not_jvm(
     assert detect_build_system(tmp_path) == (None, [])
 
 
+def test_cordova_root_needs_namespace_uri_not_bare_host(tmp_path: Path) -> None:
+    # A config.xml that only mentions the Cordova host (say, a docs link) is
+    # not in the Cordova namespace, so platforms/android/ still counts.
+    _cordova_app(tmp_path, config_xml=False)
+    _write(tmp_path, "config.xml",
+           '<!-- see https://cordova.apache.org/docs --><widget></widget>')
+    assert detect_build_system(tmp_path)[0] == "gradle"
+
+
 @pytest.mark.parametrize("package", ["react-native", "@capacitor/android"])
 def test_platform_wrapper_platforms_android_other_wrapper_package_counts(
         tmp_path: Path, package: str) -> None:
@@ -373,7 +382,7 @@ def test_scan_liveness_attaches_jvm_block_and_offer_tool() -> None:
 def test_scan_liveness_served_merges_candidates_into_dead_code(monkeypatch) -> None:
     # Drive the served path by stubbing the analyze run so dead_code carries the
     # Maven candidates the runtime block (static_reachability) consumes.
-    import lib.jvm_capabilities as jc
+    import lib.keyhole.jvm_capabilities as jc
 
     monkeypatch.setattr(jc, "_run_dependency_analyze",
                         lambda root: _analyze_output())

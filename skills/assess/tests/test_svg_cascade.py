@@ -1,7 +1,7 @@
 """The heatmap stylesheet must not override any <text> presentation attribute.
 
-Lives apart from test_complexity_treemap.py, which sits at its file-size
-ceiling; the cascade check itself is in svg_cascade.py.
+Lives apart from the test_complexity_treemap*.py family; the cascade check
+itself is in svg_cascade.py.
 """
 from __future__ import annotations
 
@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 from svg_cascade import overridden_text_attributes
-from test_complexity_treemap import _load_treemap
+from test_complexity_treemap import stubbed_treemap
 
 
 @pytest.fixture(scope="module")
 def render_lib():
-    """lib.treemap_render, imported with numpy stubbed the way
-    test_complexity_treemap stubs it, so the two modules share one stub."""
-    _load_treemap()
-    return importlib.import_module("lib.treemap_render")
+    """lib.complexity.treemap_render, imported with numpy stood in for the way
+    test_complexity_treemap does it, for as long as this module runs (#831)."""
+    with stubbed_treemap():
+        yield importlib.import_module("lib.complexity.treemap_render")
 
 
 def test_write_svg_stylesheet_never_overrides_text_attributes(render_lib, tmp_path):
@@ -33,7 +33,7 @@ def test_write_svg_stylesheet_never_overrides_text_attributes(render_lib, tmp_pa
     out = tmp_path / "cascade.svg"
     render_lib.write_svg(rects, Path("/repo"), 1600.0, 1000.0, out,
                          True, "ccn", show_survivor_legend=True)
-    svg = out.read_text()
+    svg = out.read_text(encoding="utf-8")
     assert 'text-anchor="start"' in svg  # the legend is in the render
     assert 'fill="#444"' in svg  # so are the grey label lines
     assert overridden_text_attributes(svg) == []

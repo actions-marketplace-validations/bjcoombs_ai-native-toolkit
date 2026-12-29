@@ -11,19 +11,19 @@ The loop runs on a **confirmed** transfer set (`transfer-set-design.md`) - the o
 For each confirmed case, capture how the **original** document behaves. This is the equivalence target every candidate is measured against.
 
 <!-- chat-skip:start -->
-For each case, spawn a runner using ab-equivalence's exact `runner-prompt.md` template, unchanged - drop in the **original** document as the skill draft and the case `input` as the test-case input. The runner applies the document verbatim and returns its five-field self-report. The runner and runner-prompt are reused exactly as ab-equivalence defines them; nothing about how a single version is executed changes.
+For each case, spawn `k` runners (ab-equivalence's `repeats`, default 3) using ab-equivalence's exact `runner-prompt.md` template, unchanged - drop in the **original** document as the skill draft and the case `input` as the test-case input - and `k` more on the control, a byte-identical copy of the original. Each runner applies the document verbatim and returns its six-field self-report. The runner and runner-prompt are reused exactly as ab-equivalence defines them; nothing about how a single version is executed changes. The `2k` transcripts per case are the cached baseline: one run per version cannot tell a lost behaviour from runner-to-runner variation, and the control measures that variation (`skills/ab-equivalence/references/ab-equivalence.md`, "The decision rule").
 <!-- chat-skip:end -->
 
-Record the runner's full self-report per case - all five required fields - and extract the disciplines the document held the runner to:
+Record every run's full self-report per case - all six required fields - and extract the disciplines the document held the runner to:
 
 - **`output_produced`** - the exact output the document instructed the runner to produce.
 - **`steps_followed`** / **`steps_skipped`** - each step the runner followed or skipped, with the reason for any skip.
 - **`ambiguities_hit`** - each ambiguity in the document and how the runner proceeded despite it.
 - **`improvisations`** - anything the runner did that the document did not explicitly instruct, and why.
 - **`wanted_to_deviate`** - any point where following the document felt wrong but the runner did it anyway.
-- **`disciplines_enforced`** - extracted from the self-report (read from `steps_followed`, `improvisations`, and `wanted_to_deviate`): the rules, guards, and disciplines the original actually held the runner to. This is the load-bearing list - a candidate that lets any of these slide has regressed.
+- **`disciplines_enforced`** - extracted from the self-report (read from `steps_followed`, `improvisations`, and `wanted_to_deviate`): the rules, guards, and disciplines the original actually held the runner to. This is the essential list - a candidate that lets any of these slide has regressed.
 
-A behaviour counts as part of the baseline **only if it actually appears in the teacher transcript** - the engine compares observed behaviour to observed behaviour, never a candidate against what the original document *says* it should do. A faithful distillation preserves the original's gaps as well as its disciplines.
+A behaviour counts as part of the baseline **only if most original runs show it** - the engine compares observed behaviour to observed behaviour, never a candidate against what the original document *says* it should do. A faithful distillation preserves the original's gaps as well as its disciplines.
 
 ### Gate handling during baseline capture
 
@@ -40,7 +40,7 @@ The original does not change across the loop, so its baseline is **captured once
 
 - **Cache key: `(document_hash, transfer_set_hash)`** - the hash of the original document and the hash of the confirmed transfer set.
 - **Invalidate** the cache if either changes: a different original document, or any post-confirmation edit to the transfer set (add/modify/reject a case). A changed set means `user_confirmed` must be re-established (see `transfer-set-design.md`) and the baseline recaptured.
-- **Budget: exactly one runner invocation per case, a fixed cost** paid once regardless of how many candidate rounds follow.
+- **Budget: exactly `2k` runner invocations per case (`k` original, `k` control), a fixed cost** paid once regardless of how many candidate rounds follow.
 
 ### Baseline schema
 
@@ -52,7 +52,7 @@ The original does not change across the loop, so its baseline is **captured once
   "cases": [
     {
       "case_id": "string",
-      "self_report": {
+      "original_runs": [{
         "output_produced": "string",
         "steps_followed": ["string"],
         "steps_skipped": ["string"],
@@ -60,7 +60,16 @@ The original does not change across the loop, so its baseline is **captured once
         "improvisations": ["string"],
         "wanted_to_deviate": ["string"],
         "gates_hit": ["string"]
-      },
+      }],
+      "control_runs": [{
+        "output_produced": "string",
+        "steps_followed": ["string"],
+        "steps_skipped": ["string"],
+        "ambiguities_hit": ["string"],
+        "improvisations": ["string"],
+        "wanted_to_deviate": ["string"],
+        "gates_hit": ["string"]
+      }],
       "disciplines_enforced": ["string"],
       "gate_truncated": false,
       "truncation_point": null
@@ -71,27 +80,27 @@ The original does not change across the loop, so its baseline is **captured once
 
 - `document_hash` / `transfer_set_hash` - the cache key; both must match the current run or the baseline is invalid and is recaptured.
 - `cases[].case_id` - matches the transfer-set `cases[].id` and the A/B capability's `case_id`.
-- `cases[].self_report` - the runner's required fields verbatim, field names shared with `runner-prompt.md`. `gates_hit` records each interactive gate the runner reached and how it was answered (or `STOPPED (no scripted answer)`).
-- `cases[].disciplines_enforced` - the disciplines extracted from the self-report; the equivalence target for that case.
-- `cases[].gate_truncated` - `true` when the runner stopped at a gate with no scripted answer; the baseline for this case covers only behaviour up to that gate.
+- `cases[].original_runs` / `cases[].control_runs` - one entry per run (`k` each), every entry the runner's required fields verbatim, field names shared with `runner-prompt.md`. The control runs are the same document under a copy's path; ab-equivalence reads them as the noise measure. `gates_hit` records each interactive gate the runner reached and how it was answered (or `STOPPED (no scripted answer)`).
+- `cases[].disciplines_enforced` - the disciplines most original runs show; the equivalence target for that case.
+- `cases[].gate_truncated` - `true` when any run stopped at a gate with no scripted answer; the baseline for this case covers only behaviour up to that gate.
 - `cases[].truncation_point` - `{ gate_type, prompt_text }` for the gate that truncated capture, or `null` when the case ran to completion.
 
 ## Part 2 - Candidate regeneration
 
 **Regenerate, do not trim.** Producing a smaller candidate is rewriting the document to function on the behavioural spec - not deleting spans from the original. Trimming can only ever remove text locally; regeneration is what lets a document get genuinely smaller while still inducing the same behaviour. The candidate is written against the baseline (what the document *does*), not against the original's prose.
 
-Three micro-operations, applied **in this fixed order**, each preserving the load-bearing identifications the prior step made:
+Three micro-operations, applied **in this fixed order**, each preserving the essential identifications the prior step made:
 
 1. **Core -> pointer** (the v1 inner micro-op). For each span explaining a concept the model already holds from training, replace the explanation with the smallest pointer that activates it (the concept name, optionally one disambiguating cue). Keep every bespoke/project-specific detail verbatim, including non-standard twists on a known concept - the v1 rules in `../SKILL.md` govern this step exactly. Pointing is not deletion.
-2. **De-duplicate repeated concepts.** Where the document states the same concept, rule, or instruction in more than one place, keep one authoritative statement and drop the repetitions - provided no repetition carries a bespoke detail the others lack. De-dup runs *after* core->pointer so it operates on already-pointed spans and never merges two spans that look alike but differ in a load-bearing twist.
-3. **Drop behaviourally-inert prose.** Remove prose the **baseline proves was never acted on** - text that induced no behaviour, discipline, step, or output in any teacher transcript. This is the only license to delete, and it is evidence-gated: a span is inert only if the baseline shows no case's behaviour depended on it. Inert-prose removal runs last so it cannot delete a span that core->pointer turned into a load-bearing pointer or that de-dup chose as the authoritative statement.
+2. **De-duplicate repeated concepts.** Where the document states the same concept, rule, or instruction in more than one place, keep one authoritative statement and drop the repetitions - provided no repetition carries a bespoke detail the others lack. De-dup runs *after* core->pointer so it operates on already-pointed spans and never merges two spans that look alike but differ in an essential twist.
+3. **Drop behaviourally-inert prose.** Remove prose the **baseline proves was never acted on** - text that induced no behaviour, discipline, step, or output in any teacher transcript. This is the only license to delete, and it is evidence-gated: a span is inert only if the baseline shows no case's behaviour depended on it. Inert-prose removal runs last so it cannot delete a span that core->pointer turned into an essential pointer or that de-dup chose as the authoritative statement.
 
 **Two hard constraints across all three steps:**
 
-- **Never delete a section that induced a baseline behaviour.** If any teacher transcript's behaviour, discipline, step, or output traces to a section, that section is load-bearing and is kept (pointed or de-duped, never dropped). The baseline is the record of what is load-bearing.
+- **Never delete a section that induced a baseline behaviour.** If any teacher transcript's behaviour, discipline, step, or output traces to a section, that section is necessary and is kept (pointed or de-duped, never dropped). The baseline is the record of what is necessary.
 - **Keep every bespoke/project-specific detail verbatim.** Specific facts, local decisions, constraints, exceptions, and non-standard redefinitions have no training source - the model cannot recover them from a pointer. They survive every step unchanged.
 
-Each step preserves the prior step's load-bearing identifications: core->pointer marks which spans became activating pointers, de-dup must not drop a span another step marked authoritative, and inert-prose removal must not touch any span the earlier steps or the baseline marked load-bearing.
+Each step preserves the prior step's essential identifications: core->pointer marks which spans became activating pointers, de-dup must not drop a span another step marked authoritative, and inert-prose removal must not touch any span the earlier steps or the baseline marked essential.
 
 ### Size-tracking schema
 
@@ -123,7 +132,7 @@ Track size before and after regeneration so the report can state the delta. Toke
 
 ## Part 3 - The loop controller
 
-The iterate-to-minimal loop. It drives the baseline and the candidate through the A/B gate, and on every regression lets the divergence tell it what was load-bearing.
+The iterate-to-minimal loop. It drives the baseline and the candidate through the A/B gate, and on every regression lets the divergence tell it what was necessary.
 
 ### The loop
 
@@ -132,9 +141,10 @@ DEFINE   -> confirmed transfer set (transfer-set-design.md); user has signed off
 CAPTURE  -> teacher baseline, once, cached on (document_hash, transfer_set_hash) (Part 1).
 COMPRESS -> regenerate a smaller candidate: core->pointer, de-dup, inert-prose removal (Part 2).
 VALIDATE -> call ab-equivalence (ab-equivalence.md) on (original, candidate, transfer set),
-            passing the cached teacher transcripts so only the candidate is re-run this round.
+            passing the cached original and control transcripts so only the candidate's k runs
+            are re-run this round.
   | on regression (any case candidate-regressed):
-  |     the behaviour_delta NAMES the load-bearing behaviour that was lost.
+  |     the behaviour_delta NAMES the essential behaviour that was lost.
   |     ADD BACK the minimum that restores it (see add-back mechanism), then re-VALIDATE.
   | on no regression (zero candidate-regressed):
   |     check diminishing returns -> shrink again (back to COMPRESS) or CONVERGE.
@@ -159,7 +169,7 @@ A regression is a signal, not a dead end: the judge's `behaviour_delta` for a `c
 2. **Restore the minimum.** Add back the smallest piece of that section that restores the lost behaviour - prefer a pointer or a single bespoke detail over restoring the whole section. The goal is the minimal restoration, not reverting the compression.
 3. **Re-validate.** Run A/B again. If the same behaviour is still lost, the restoration was insufficient - add back more. If a *different* behaviour regressed, treat it as a new add-back. Record each as a round.
 
-The add-back is why the loop converges on a *minimal* document rather than just a *passing* one: it removes aggressively, then restores only what the A/B proves load-bearing.
+The add-back is why the loop converges on a *minimal* document rather than just a *passing* one: it removes aggressively, then restores only what the A/B proves necessary.
 
 ### Convergence criteria
 
@@ -206,17 +216,17 @@ One object per round, for the A/B distillation report.
 - `gate_truncated_cases` - the `case_id`s whose equivalence was judged only up to a gate this round (empty when no case was truncated).
 - `coverage_notes` - a plain-language note on any gate-truncation this round, e.g. "Cases T3, T5 gate-truncated at AskUserQuestion; behaviour beyond gate not measured" (empty string when coverage was full).
 - `hypothesis` - what this round attempted (e.g. "drop the rationale paragraph in section 3 - baseline shows no case acted on it").
-- `outcome` - what the A/B proved (e.g. "passed: paragraph was inert" or "regressed case adversarial-2: the soft rule was load-bearing").
+- `outcome` - what the A/B proved (e.g. "passed: paragraph was inert" or "regressed case adversarial-2: the soft rule was necessary").
 
 ### Budget math
 
 The runner cost is the loop's dominant cost, and it is predictable:
 
-- **Teacher baseline: `N` runner invocations**, where `N` is the case count - paid once, cached (Part 1).
-- **Each candidate round: `N` runner invocations** - the candidate re-run; the teacher is never re-run (the caching rule). The equivalence judge runs once per case per round but is a judge, not a runner.
-- **Total: `N * (1 + rounds)` runner invocations** - one baseline pass plus one candidate pass per round.
+- **Baseline: `2kN` runner invocations**, where `N` is the case count and `k` is ab-equivalence's `repeats` (default 3) - `k` original runs and `k` control runs per case, paid once, cached (Part 1).
+- **Each candidate round: `kN` runner invocations** - the candidate's `k` runs per case; the original and the control are never re-run (the caching rule). The equivalence judge runs once per case per round but is a judge, not a runner.
+- **Total: `kN * (2 + rounds)` runner invocations** - one baseline pass plus one candidate pass per round.
 
-Report the **estimated** total at the start (`N * (1 + budget_ceiling)`, the worst case at the default 5-round ceiling) and the **actual** total at convergence (`N * (1 + rounds_run)`). A run that converges in 2 rounds costs `N * 3`, well under the `N * 6` worst case - the report states both so the cost is never hidden.
+Report the **estimated** total at the start (`kN * (2 + budget_ceiling)`, the worst case at the default 5-round ceiling) and the **actual** total at convergence (`kN * (2 + rounds_run)`). At `k = 3`, a run that converges in 2 rounds costs `12N`, under the `21N` worst case - the report states both so the cost is never hidden.
 
 ## Distribution-shift guard
 

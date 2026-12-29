@@ -4,11 +4,16 @@ name: Tests
 # The core is intentionally deterministic - same input, same output - so
 # CI failure means a real regression, not flake.
 
+# merge_group: the merge queue runs these jobs on main plus the queued pull
+# requests, under the same job names, which are the required check contexts
+# (#1088). Branch protection reads them by name on the group's head.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -19,9 +24,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history: tests/test_concurrency.py reads this repository's merges at a
+          # fixed commit (#985), as the Windows legs already can.
+          fetch-depth: 0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
       # The promissory-marker scan shells out to ripgrep; without it the scan
       # honestly degrades to "rg not on PATH" and its fixture tests cannot
@@ -38,10 +47,24 @@ jobs:
       # Line coverage is gated by a floor: [tool.coverage.report] fail_under
       # in skills/assess/pyproject.toml fails this step below it. A ratchet -
       # raise it when coverage rises (docs/contributing/ci.md, "Coverage floor").
+      # pytest-xdist (in the same dev group) runs the suite on every core;
+      # --dist loadfile keeps each test file on one worker, so state shared
+      # across a file's tests (#831) cannot interleave. pytest-cov combines the
+      # workers' data before the floor is checked. Serial for debugging:
+      # replace `-n auto --dist loadfile` with `-p no:xdist`.
       - name: Run pytest
         run: >-
-          uv run --locked pytest -v
+          uv run --locked pytest -v -n auto --dist loadfile
           --cov=scripts --cov-report=term --cov-report=xml:coverage.xml
+        working-directory: skills/assess
+
+      # Absolute CPU-time budgets (marker cpu_budget) skip in the xdist pool: a
+      # busy worker on the sibling hardware thread doubles their CPU seconds.
+      # They run here, serially; they are no_cover, so the floor above is
+      # unaffected. See CPU_BUDGET_SKIP in tests/conftest.py (#930).
+      - name: Run the CPU-budget tests serially
+        if: ${{ !cancelled() }}
+        run: uv run --locked pytest -v -p no:xdist -m cpu_budget --no-cov
         working-directory: skills/assess
 
       - name: Upload coverage report
@@ -52,6 +75,23 @@ jobs:
           path: skills/assess/coverage.xml
           if-no-files-found: warn
 
+      # The guided tour's sample report (#1102), the input of tests/test_cold_reader.py, which
+      # the pytest step above already checks. Written here too so a reader can open the exact
+      # first screen a newcomer sees on this commit.
+      - name: Write the tour's sample report
+        run: uv run --locked python scripts/assess_tour.py report --out "$RUNNER_TEMP/tour-sample-report.md"
+        working-directory: skills/assess
+
+      # continue-on-error: an artifact outage, or a 409 on a re-run, is not a test result
+      # and must not turn this required job red. A missing report still errors in the log.
+      - name: Upload the tour's sample report
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: tour-sample-report
+          path: ${{ runner.temp }}/tour-sample-report.md
+          if-no-files-found: error
+
   pipeline-tests:
     name: scripts/ pytest
     runs-on: ubuntu-latest
@@ -59,14 +99,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
       # Line coverage is gated by a floor: [tool.coverage.report] fail_under
       # in scripts/pyproject.toml fails this step below it. A ratchet - raise
       # it when coverage rises (docs/contributing/ci.md, "Coverage floor").
+      # Parallel with pytest-xdist from the dev group, as in the job above.
       - name: Run pytest
         run: >-
-          uv run --locked pytest -v
+          uv run --locked pytest -v -n auto --dist loadfile
           --cov=. --cov-report=term --cov-report=xml:coverage.xml
         working-directory: scripts
 
@@ -101,10 +142,14 @@ jobs:
         run: git fetch --no-tags origin "${{ github.base_ref }}"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
+      # tests/ has no project or lockfile, so pytest-xdist comes in with
+      # --with at the same range the two dev groups pin; parallel as above.
       - name: Run pytest
-        run: uv run --with pytest --with pyyaml pytest -v tests/
+        run: >-
+          uv run --with pytest --with pyyaml --with jsonschema --with "pytest-xdist>=3.6,<4"
+          pytest -v -n auto --dist loadfile tests/
 
   lint:
     name: ruff + mypy gates
@@ -113,12 +158,14 @@ jobs:
       # Read-only job: don't persist the checkout token for later steps
       # (defense-in-depth; the workflow already restricts permissions to
       # contents: read).
+      # Full history: the secrets scan, the last step, reads the commits of the change.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
       # Lock freshness: each package's uv.lock must match its pyproject.toml.
       # The --locked runs below would also refuse a stale lock; this step fails
@@ -136,6 +183,13 @@ jobs:
         run: uv run --locked ruff check .
         working-directory: skills/assess
 
+      # The fleet, marathon, refine and doc-contradictions skill scripts (#1208, #1320, #1453) run on skills/assess's
+      # locked ruff; skills/fleet/ruff.toml, skills/marathon/ruff.toml, skills/refine/ruff.toml, skills/doc-contradictions/ruff.toml and skills/issues/ruff.toml extend
+      # its rules, so the gate is the same one.
+      - name: Ruff lint + complexity gate (skills/fleet, skills/marathon, skills/refine, skills/doc-contradictions)
+        run: uv run --locked ruff check ../fleet/scripts ../marathon/scripts ../refine/scripts ../doc-contradictions/scripts ../issues/scripts ../ab-equivalence/scripts
+        working-directory: skills/assess
+
       - name: Ruff lint + complexity gate (scripts)
         run: uv run --locked ruff check .
         working-directory: scripts
@@ -148,6 +202,13 @@ jobs:
         run: uv run --locked mypy
         working-directory: skills/assess
 
+      # The fleet, marathon, refine and doc-contradictions skill scripts (#1208, #1320, #1453) under the same strict
+      # config: run from skills/assess, its mypy_path resolves the lib/ the
+      # fleet scripts import, so those calls are checked, not Any.
+      - name: Mypy type gate (skills/fleet, skills/marathon, skills/refine, skills/doc-contradictions)
+        run: uv run --locked mypy ../fleet/scripts ../marathon/scripts ../refine/scripts ../doc-contradictions/scripts ../issues/scripts ../ab-equivalence/scripts
+        working-directory: skills/assess
+
       # Same gate, full strict, for the build pipeline and contract tooling;
       # config in scripts/pyproject.toml selects the files (floor_check.py
       # excluded) and relaxes per module only the flags floor-protected code
@@ -155,3 +216,20 @@ jobs:
       - name: Mypy type gate (scripts)
         run: uv run --locked mypy
         working-directory: scripts
+
+      # Secrets scan (#1798), in a required job so a finding blocks the merge. It scans
+      # the commits of the pull request, push or merge group; TruffleHog reads the
+      # first two from the event, and base/head below are empty except on merge_group.
+      # --no-verification: verifying would send each match, from anyone's pull request,
+      # to an outside service. Findings print a detector, path and line, never the value.
+      # A false positive takes a `trufflehog:ignore` comment on its line
+      # (docs/contributing/ci.md, "Security scanning"). The action is pinned to a commit
+      # and the image to a digest: move both together.
+      - name: Secrets scan
+        if: ${{ !cancelled() }}
+        uses: trufflesecurity/trufflehog@3bd2b5887eb0efb8fa18bfd1d296032924e4ffdc  # v3.99.9
+        with:
+          version: 3.99.9@sha256:2ec535840f860aa27f11fee20222fb790326ecd66325c96bd49d02ec6af46eca
+          base: ${{ github.event.merge_group.base_sha }}
+          head: ${{ github.event.merge_group.head_sha }}
+          extra_args: --no-verification --fail-on-scan-errors --exclude-paths=.github/secrets-scan-exclude.txt

@@ -10,11 +10,11 @@ workflow (``.github/workflows/floor.yml``) and pytest both drive:
     the merge-base and the PR head. "Weakened" is two complementary signals, not
     a bare "absent from the whole file" test:
 
-    1. **Count decrease.** A token whose total occurrences drop base -> head is
-       flagged. This is stricter than presence-anywhere: removing the one
-       load-bearing anchor line still trips the check even when an *incidental*
-       mention of the same string survives elsewhere in the file (e.g. a prose
-       or documentation reference to the marker).
+    1. **Count decrease.** A token whose occurrences at a name boundary drop
+       base -> head is flagged (``reprobe_gate.py`` never names ``probe_gate.py``).
+       Stricter than presence-anywhere: removing the one load-bearing anchor
+       line still trips the check even when an *incidental* mention of the same
+       string survives elsewhere in the file (e.g. a prose reference).
     2. **Anchor-line loss** (marker only). The cold-verify marker is load-bearing
        only as a *standalone line*; a backtick-wrapped mention inside prose is
        documentation, not the obligation. So if the base carried at least one
@@ -51,10 +51,16 @@ workflow (``.github/workflows/floor.yml``) and pytest both drive:
     directory is a deletion wearing a rename and is reported as one, naming the
     rejected destination.
 
+    A deletion is *accepted* only as a retirement: the deleted path is listed
+    in the ``floor-retired`` block of the head side's ``FLOOR.md``, which is
+    floor core, so the entry carries the maintainer's sign-off. Entries stay
+    verifiable (``parse_retired_block``, ``_retired_for_run``): a plain path,
+    absent from the head side, and marked at the base only when new.
+
 ``protected``
-    Directory-*role* classification of a changed-path list -- the one path
-    decision the CI workflow makes, so the workflow itself carries no path
-    literals to keep in sync. A path is protected when it falls in one of four
+    Directory-*role* classification of a changed-path list -- the basis of
+    the one path decision the CI workflow makes (``path-filter``), so the
+    workflow itself carries no path literals to keep in sync. A path is protected when it falls in one of four
     roles: it lives under the component directory of a marked file (marked at
     the base ref *or* on the head side, so a component marked in the PR itself
     is protected from that PR on), it is gate code, it is canary code or
@@ -74,6 +80,21 @@ workflow (``.github/workflows/floor.yml``) and pytest both drive:
     paths, which it breaks down by role. When the floor core changes only by like-for-like ``uses:`` pin
     bumps the section says so and lists each action's old and new commit.
     Prints nothing when the floor core is untouched.
+
+``pin-bump-only``
+    Exits 0 only when every changed floor-core path is a workflow file whose
+    every changed line is a like-for-like ``uses:`` pin bump. CI applies the
+    same verdict through the base ref's copy of ``path-filter`` for a
+    Dependabot pull request to waive the sign-off (FLOOR.md clause iii).
+
+``path-filter``
+    The canary path filter's whole decision, so the workflow step is a fixed
+    text the self-anchor compares byte for byte (#679). It classifies the
+    ``--base``..HEAD diff, applies the Dependabot pin-bump exemption when both
+    ``--author`` and ``--actor`` are Dependabot, and prints the two step
+    outputs (``run_canaries=``, ``floor_core_changed=``) at the very end, so
+    a failure exits non-zero with nothing on stdout and the workflow fails
+    closed. CI runs the base ref's copy, never the pull request's own.
 
 ``clauses``
     Unconditional integrity check of ``FLOOR.md``: the file must exist, it must
@@ -112,14 +133,16 @@ TOKEN_BLOCK_FENCE = "```floor-tokens"
 # fewer than this is refused.
 MINIMUM_TOKEN_COUNT = 4
 
-# FLOOR.md clause integrity: each clause must carry its anchor AND its
-# distinctive phrases, so gutting the prose while keeping the anchor comment
-# still fails.
+# The fenced block in FLOOR.md listing retired marked files, one path per line.
+RETIRED_BLOCK_FENCE = "```floor-retired"
+
+# FLOOR.md clause integrity: each clause's own section (anchor to the next anchor
+# or heading) must carry its distinctive phrases, so gutting the prose fails.
 REQUIRED_CLAUSES = {
     "i": ("<!-- floor-clause:i -->", "run-complete"),
     "ii": ("<!-- floor-clause:ii -->", "unamendable"),
     "iii": ("<!-- floor-clause:iii -->", "out-of-band", "floor-signoff"),
-    "iv": ("<!-- floor-clause:iv -->", "immutab"),
+    "iv": ("<!-- floor-clause:iv -->", "Immutability covers clauses iii and iv"),
 }
 
 # ── Component shapes ─────────────────────────────────────────────────────────
@@ -186,6 +209,9 @@ USES_PIN_RE = re.compile(
     re.ASCII,
 )
 
+# The only floor-core files a pin-bump exemption can cover.
+WORKFLOW_FILE_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+
 # Text the summary may put in a code span as it stands: no backtick, no
 # angle bracket, no emphasis or link syntax, no leading or trailing space.
 MD_CODE_SAFE_RE = re.compile(r"[\w.+\-/@]+(?: [\w.+\-/@]+)*", re.ASCII)
@@ -196,6 +222,29 @@ class FloorTokenError(ValueError):
 
 
 # ── Pure logic (unit-tested) ─────────────────────────────────────────────────
+
+def _fenced_block(floor_text: str, fence: str) -> list[str] | None:
+    """Non-blank stripped lines of the one ``fence`` block, or ``None`` if absent.
+
+    Raises ``FloorTokenError`` when the block is duplicated or never closed.
+    """
+    lines = floor_text.splitlines()
+    opens = [i for i, line in enumerate(lines) if line.strip() == fence]
+    if not opens:
+        return None
+    if len(opens) > 1:
+        raise FloorTokenError(
+            f"{len(opens)} {fence!r} blocks in {FLOOR_FILE}: the floor must "
+            f"declare exactly one"
+        )
+    entries: list[str] = []
+    for line in lines[opens[0] + 1:]:
+        if line.startswith("```"):
+            return entries
+        if line.strip():
+            entries.append(line.strip())
+    raise FloorTokenError(f"the {fence!r} block in {FLOOR_FILE} is never closed")
+
 
 def _parse_token_block(floor_text: str | None) -> list[str]:
     """Floor tokens declared by ``FLOOR.md``, in declaration order.
@@ -211,30 +260,11 @@ def _parse_token_block(floor_text: str | None) -> list[str]:
             f"{FLOOR_FILE} is absent, so its {TOKEN_BLOCK_FENCE!r} token block "
             f"cannot be read"
         )
-    lines = floor_text.splitlines()
-    opens = [i for i, line in enumerate(lines) if line.strip() == TOKEN_BLOCK_FENCE]
-    if not opens:
+    tokens = _fenced_block(floor_text, TOKEN_BLOCK_FENCE)
+    if tokens is None:
         raise FloorTokenError(
             f"no {TOKEN_BLOCK_FENCE!r} token block in {FLOOR_FILE}: the floor "
             f"must declare its tokens"
-        )
-    if len(opens) > 1:
-        raise FloorTokenError(
-            f"{len(opens)} {TOKEN_BLOCK_FENCE!r} token blocks in {FLOOR_FILE}: "
-            f"the floor must declare exactly one"
-        )
-    tokens: list[str] = []
-    closed = False
-    for line in lines[opens[0] + 1:]:
-        if line.startswith("```"):
-            closed = True
-            break
-        token = line.strip()
-        if token:
-            tokens.append(token)
-    if not closed:
-        raise FloorTokenError(
-            f"the {TOKEN_BLOCK_FENCE!r} token block in {FLOOR_FILE} is never closed"
         )
     if len(tokens) < MINIMUM_TOKEN_COUNT:
         raise FloorTokenError(
@@ -243,6 +273,30 @@ def _parse_token_block(floor_text: str | None) -> list[str]:
             f"{MINIMUM_TOKEN_COUNT}"
         )
     return tokens
+
+
+def parse_retired_block(floor_text: str | None) -> list[str]:
+    """Paths ``FLOOR.md`` declares retired; empty when it has no such block.
+
+    Each entry is a plain repository-relative path, listed once: no glob, no
+    empty, ``.`` or ``..`` segment, no leading or trailing ``/``, no backslash,
+    never ``FLOOR.md`` itself. Anything else raises ``FloorTokenError``, so an
+    entry can only ever name one exact file.
+    """
+    entries = _fenced_block(floor_text or "", RETIRED_BLOCK_FENCE) or []
+    for entry in entries:
+        parts = entry.split("/")
+        if (entry == FLOOR_FILE or any(c in entry for c in "*?[]\\")
+                or any(part in ("", ".", "..") for part in parts)):
+            raise FloorTokenError(
+                f"{RETIRED_BLOCK_FENCE!r} entry {entry!r} in {FLOOR_FILE} is not "
+                f"a plain repository-relative file path"
+            )
+        if entries.count(entry) > 1:
+            raise FloorTokenError(
+                f"{RETIRED_BLOCK_FENCE!r} lists {entry!r} more than once"
+            )
+    return entries
 
 
 def standalone_anchor_count(text: str | None, marker: str = MARKER) -> int:
@@ -271,7 +325,7 @@ def removed_tokens(
 
     A token is flagged when either signal fires (see the module docstring):
 
-    * its total occurrence count decreased base -> head, or
+    * its count at a name boundary decreased base -> head, or
     * (marker only) the base carried a standalone anchor line and the head
       carries none -- catching an anchor deletion masked by a fresh prose
       mention that keeps the raw count constant.
@@ -285,15 +339,15 @@ def removed_tokens(
     head = head_text or ""
     removed = []
     for token in tokens:
-        base_count = base_text.count(token)
+        named = re.compile(rf"(?<![\w.-]){re.escape(token)}(?![\w-]|\.\w)")  # not in a longer name
+        base_count = len(named.findall(base_text))
         if base_count == 0:
             continue  # not carried on base -> nothing to remove
-        if head.count(token) < base_count:
+        if len(named.findall(head)) < base_count:
             removed.append(token)
             continue
-        # Count held constant: for the anchor marker, still require a standalone
-        # anchor line to survive, so deleting the anchor and adding a prose
-        # mention to mask the count is caught.
+        # Count held constant: the marker still needs a standalone anchor line,
+        # so deleting the anchor and masking the count with prose is caught.
         if token == MARKER and standalone_anchor_count(base_text) > 0 \
                 and standalone_anchor_count(head) == 0:
             removed.append(token)
@@ -350,15 +404,16 @@ def classify_path(path: str, component_dirs) -> str | None:
 
 
 def missing_clauses(floor_text: str | None) -> list[str]:
-    """Clause ids whose anchor or key phrase is missing from ``FLOOR.md``.
+    """Clause ids whose anchor, or a key phrase within its section, is missing.
 
-    ``None`` (file absent) reports every clause missing.
-    """
+    ``None`` (file absent) reports every clause missing."""
     if floor_text is None:
         return list(REQUIRED_CLAUSES)
     missing = []
-    for clause_id, required in REQUIRED_CLAUSES.items():
-        if any(token not in floor_text for token in required):
+    for clause_id, (anchor, *phrases) in REQUIRED_CLAUSES.items():
+        _, _, rest = floor_text.partition(anchor)  # one anchor: no decoy section
+        section = re.split(r"<!-- floor-clause:|\n## ", rest, maxsplit=1)[0]
+        if floor_text.count(anchor) != 1 or any(p not in section for p in phrases):
             missing.append(clause_id)
     return missing
 
@@ -530,7 +585,7 @@ def _git_show(ref: str, path: str, cwd: str | Path | None = None) -> str | None:
     result = subprocess.run(
         ["git", "show", f"{ref}:{path}"],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="strict",
         cwd=cwd,
     )
     if result.returncode != 0:
@@ -561,7 +616,7 @@ def _get_renames(base_ref: str, cwd: str | Path | None = None) -> dict[str, str]
     result = subprocess.run(
         ["git", "diff", "-M50%", "--name-status", "--diff-filter=R", base_ref],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="strict",
         cwd=cwd,
     )
     renames: dict[str, str] = {}
@@ -589,7 +644,7 @@ def _discover_marked_files(
     result = subprocess.run(
         ["git", "grep", "-l", "-F", marker, base_ref, "--", f":!{FLOOR_FILE}"],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="strict",
         cwd=cwd,
     )
     prefix = f"{base_ref}:"
@@ -617,7 +672,7 @@ def _untracked_component_paths(cwd: str | Path | None = None) -> list[str]:
     result = subprocess.run(
         ["git", "ls-files", "--others"],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="strict",
         cwd=cwd,
     )
     return [
@@ -641,7 +696,7 @@ def _discover_marked_files_head(
     result = subprocess.run(
         ["git", "grep", "-l", "-F", marker, "--", f":!{FLOOR_FILE}"],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="strict",
         cwd=cwd,
     )
     candidates = [path for path in result.stdout.splitlines() if path]
@@ -688,6 +743,33 @@ def _tokens_for_run(base: str) -> tuple[list[str], str | None]:
         return tokens, str(at_base)
 
 
+def _retired_for_run(base: str, marked_at_base: list[str]) -> set[str]:
+    """The head side's retired paths, each checked against the tree.
+
+    A listed path must be absent from the head side (a dangling symlink counts
+    as present), and an entry the head adds to the base's list must name a file
+    marked at ``base`` while a kept one must not, so the list never retires a
+    live file or one nobody signed off. Raises ``FloorTokenError``.
+    """
+    retired = parse_retired_block(_read_head(FLOOR_FILE))
+    try:
+        kept = set(parse_retired_block(_git_show(base, FLOOR_FILE)))
+    except FloorTokenError:
+        kept = set()
+    for path in retired:
+        if Path(path).exists() or Path(path).is_symlink():
+            raise FloorTokenError(
+                f"{RETIRED_BLOCK_FENCE[3:]} lists {path}, which exists on the head "
+                f"side; remove the entry or the file"
+            )
+        if (path in kept) == (path in marked_at_base):
+            raise FloorTokenError(
+                f"{RETIRED_BLOCK_FENCE[3:]} {'keeps' if path in kept else 'adds'} "
+                f"{path}, which is {'a' if path in kept else 'not a'} marked file at {base}"
+            )
+    return set(retired)
+
+
 def cmd_markers(args: argparse.Namespace) -> int:
     base = args.base
     try:
@@ -701,6 +783,12 @@ def cmd_markers(args: argparse.Namespace) -> int:
             f"working-tree declaration instead (bootstrap)."
         )
     files = list(args.files) if args.files else _discover_marked_files(base, MARKER)
+    try:
+        marked = _discover_marked_files(base, MARKER) if args.files else files
+        retired = _retired_for_run(base, marked)
+    except FloorTokenError as exc:
+        print(f"FAIL {FLOOR_FILE}: {exc}")
+        return 1
     if not files:
         print(f"ok   no marked files at {base}: no floor obligation is armed yet.")
         return 0
@@ -723,6 +811,9 @@ def cmd_markers(args: argparse.Namespace) -> int:
             continue
         head_path = destination or path
         head_text = _read_head(head_path)
+        if head_text is None and destination is None and path in retired:
+            print(f"ok   {path}: retired (listed in {RETIRED_BLOCK_FENCE[3:]})")
+            continue
         if head_text is None and destination is None:
             # Gone from head with nothing mapping it anywhere: a plain deletion.
             failed = True
@@ -773,7 +864,7 @@ def _changed_paths(args: argparse.Namespace) -> list[str]:
         paths = subprocess.run(
             ["git", "diff", "--name-only", args.base],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="strict",
         ).stdout.splitlines()
         paths += _untracked_component_paths()
     return list(dict.fromkeys(path.strip() for path in paths if path.strip()))
@@ -800,7 +891,7 @@ def cmd_protected(args: argparse.Namespace) -> int:
 
 def _git_out(*args: str) -> str:
     return subprocess.run(
-        ["git", *args], capture_output=True, text=True, check=True
+        ["git", *args], capture_output=True, text=True, encoding="utf-8", errors="strict", check=True
     ).stdout
 
 
@@ -905,6 +996,107 @@ def cmd_signoff_summary(args: argparse.Namespace) -> int:
     return 0
 
 
+def pin_bump_refusal(
+    floor_core: list[tuple[str, bool]], diff_text: str
+) -> str | None:
+    """Why a floor-core change is NOT a pin-bump-only change, or ``None`` when
+    it is one. ``floor_core`` is ``(path, pure_text)`` per changed floor-core
+    path (see ``_path_detail``); ``diff_text`` is their ``-U0`` diff. Exempt
+    means: at least one path, every path a workflow file changed by text
+    modification alone, and the diff a like-for-like pin bump
+    (``pin_changes``) in which every pair changes its commit and carries a
+    new, non-empty version comment."""
+    if not floor_core:
+        return "no floor-core path changed"
+    for path, pure_text in floor_core:
+        if not WORKFLOW_FILE_RE.match(path):
+            return f"{path} is floor core and not a workflow file"
+        if not pure_text:
+            return f"{path} is not a plain text modification"
+    hunks = _pin_lines(diff_text)
+    if hunks is None or pin_changes(diff_text) is None:
+        return "a changed line is not a like-for-like `uses:` pin bump"
+    # Stricter than the summary: every pair is a real bump, commit AND a
+    # non-empty version comment that moves with it (FLOOR.md clause iii).
+    for removed, added in hunks:
+        for (action, old_commit, old_version), (_, new_commit, new_version) in zip(
+            removed, added
+        ):
+            if old_commit == new_commit:
+                return f"{action}: a pin line changed without a new commit"
+            if not new_version or new_version == old_version:
+                return f"{action}: the commit changed without a new version comment"
+    return None
+
+
+def _diff_roles(base: str) -> dict[str, str | None]:
+    """Each path the ``base``..HEAD diff changes, with its protected role."""
+    component_dirs = _protected_component_dirs(base)
+    changed = _git_out("diff", "--name-only", base, "HEAD").splitlines()
+    return {
+        path: classify_path(path, component_dirs)
+        for path in dict.fromkeys(changed) if path
+    }
+
+
+def _pin_bump_verdict(base: str, floor_core: list[str]) -> str | None:
+    """``pin_bump_refusal`` for the ``base``..HEAD change to ``floor_core``."""
+    details = [(path, _path_detail(base, path)[1]) for path in floor_core]
+    diff = _git_out("diff", "-U0", "--no-renames", base, "HEAD", "--", *floor_core) \
+        if floor_core else ""
+    return pin_bump_refusal(details, diff)
+
+
+def cmd_pin_bump_only(args: argparse.Namespace) -> int:
+    """Exit 0 only when every floor-core change is a ``uses:`` pin bump in a
+    workflow file. CI reaches the same verdict through the BASE ref's copy of
+    ``path-filter``, so a pull request never judges its own exemption."""
+    roles = _diff_roles(args.base)
+    floor_core = [path for path, role in roles.items() if role == ROLE_FLOOR_CORE]
+    refusal = _pin_bump_verdict(args.base, floor_core)
+    if refusal is not None:
+        print(f"not pin-bump-only: {refusal}")
+        return 1
+    print("pin-bump-only: every floor-core change is a `uses:` pin bump")
+    return 0
+
+
+DEPENDABOT = "dependabot[bot]"
+
+
+def cmd_path_filter(args: argparse.Namespace) -> int:
+    """Print the canary path filter's two step outputs, and nothing else.
+
+    ``run_canaries`` is whether any changed path is protected;
+    ``floor_core_changed`` is whether any is floor core, unless the pull
+    request was opened AND pushed by Dependabot and its floor-core change is
+    pin bumps alone (FLOOR.md clause iii). The account of the decision goes to
+    stderr. stdout is written once, last: any failure before it raises, exits
+    non-zero and leaves stdout empty, and the workflow then fails closed.
+    """
+    roles = _diff_roles(args.base)
+    protected = [path for path, role in roles.items() if role is not None]
+    floor_core = [path for path, role in roles.items() if role == ROLE_FLOOR_CORE]
+    exempt = False
+    if floor_core and args.author == DEPENDABOT and args.actor == DEPENDABOT:
+        refusal = _pin_bump_verdict(args.base, floor_core)
+        exempt = refusal is None
+        print(f"pin-bump exemption: {refusal or 'granted'}", file=sys.stderr)
+    for path in protected:
+        print(f"{roles[path]}: {path}", file=sys.stderr)
+    core = bool(floor_core) and not exempt
+    print(
+        f"canary suite {'WILL' if protected else 'will not'} run; floor sign-off "
+        f"{'WILL' if core else 'will not'} be requested (base {args.base}).",
+        file=sys.stderr,
+    )
+    sys.stdout.write(
+        f"run_canaries={str(bool(protected)).lower()}\n"
+        f"floor_core_changed={str(core).lower()}\n"
+    )
+    return 0
+
+
 def cmd_clauses(args: argparse.Namespace) -> int:
     floor_text = _read_head(args.floor)
     if floor_text is None:
@@ -979,6 +1171,26 @@ def build_parser() -> argparse.ArgumentParser:
         "the pull request's head because HEAD there is the merge commit",
     )
     p_signoff.set_defaults(func=cmd_signoff_summary)
+
+    p_pins = sub.add_parser(
+        "pin-bump-only",
+        help="exit 0 only when the floor core changes by workflow `uses:` pin bumps alone",
+    )
+    p_pins.add_argument(
+        "--base", required=True, help="git ref for the merge-base (e.g. origin/main)"
+    )
+    p_pins.set_defaults(func=cmd_pin_bump_only)
+
+    p_filter = sub.add_parser(
+        "path-filter",
+        help="the canary path filter's step outputs (run_canaries, floor_core_changed)",
+    )
+    p_filter.add_argument(
+        "--base", required=True, help="git ref for the merge-base (e.g. origin/main)"
+    )
+    p_filter.add_argument("--author", default="", help="login that opened the pull request")
+    p_filter.add_argument("--actor", default="", help="login that pushed the head under test")
+    p_filter.set_defaults(func=cmd_path_filter)
 
     p_clauses = sub.add_parser("clauses", help="FLOOR.md four-clause integrity")
     p_clauses.add_argument("--floor", default=FLOOR_FILE, help="path to FLOOR.md")

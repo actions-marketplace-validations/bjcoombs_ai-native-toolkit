@@ -125,16 +125,40 @@ ENFORCEMENT_GUARD = "!cancelled()"
 JOB_OUTPUTS_KEY_RE = re.compile(r"^\s{4}outputs:\s*$")
 # The output must be the expression that forwards a STEP's output -- a literal
 # ('false', say) would answer every PR without asking the script -- and that
-# step must be the one that runs the classification: floor_check.py, asked for
-# the floor-core role. The anchor cannot judge the script's answer; it can pin
-# that the answer comes from the script.
+# step must be the one that runs the classification (``FILTER_STEP`` below).
+# The anchor cannot judge the script's answer; it can pin that the answer
+# comes from the script.
 JOB_OUTPUT_RE = re.compile(
     r"^\s{6}" + FLOOR_CORE_OUTPUT
     + r":\s*\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\." + FLOOR_CORE_OUTPUT
     + r"\s*\}\}\s*$"
 )
-STEP_ID_RE = re.compile(r"^\s{6,}id:\s*(\S+)\s*$")
-CLASSIFIER_INVOCATION = ("floor_check.py protected", "--role floor-core")
+# ...and that step must ask the BASE ref's copy of floor_check.py (#583, #645),
+# not the head copy the pull request can edit. The decision lives in its
+# ``path-filter``, so the step is fixed text compared byte for byte, ``env:``
+# included (#679): text rules over shell left gaps (a reassigned path, a glob
+# copy, ``eval``, a late overwrite) that an exact comparison closes.
+FILTER_STEP = """\
+      - name: Detect changes to protected paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_ACTOR: ${{ github.actor }}
+        run: |
+          [ "${EVENT_NAME}" != "merge_group" ] || { printf 'run_canaries=false\\nfloor_core_changed=false\\n' >> "$GITHUB_OUTPUT"; exit 0; }
+          BASE_SHA="$(git merge-base "origin/${BASE_REF}" HEAD)"
+          BASE_COPY="${RUNNER_TEMP}/floor_check_base.py"
+          if ! git show "${BASE_SHA}:scripts/floor_check.py" > "${BASE_COPY}" \\
+              || ! ANSWER="$(python "${BASE_COPY}" path-filter --base "${BASE_SHA}" \\
+                --author "${PR_AUTHOR}" --actor "${PR_ACTOR}")"; then
+            echo "::warning::scripts/floor_check.py at the base ${BASE_SHA} could not classify the changed paths, so every changed path is treated as protected floor core."
+            ANSWER="$(printf 'run_canaries=true\\nfloor_core_changed=true')"
+          fi
+          echo "${ANSWER}"
+          echo "${ANSWER}" >> "$GITHUB_OUTPUT"
+"""
 # ``continue-on-error: true`` at step or job level makes a non-zero exit
 # non-fatal, which disarms every conversion step while leaving each guard and
 # script byte-identical. The key is rejected outright in the enforcement job.
@@ -790,32 +814,76 @@ def _check_reads_filter(
             "script; either way the review is never requested."
         )
     step_id = outputs[0].group(1)
+    # Loose on purpose: a quoted or commented id, or one inside another step's
+    # run block, counts as a claim, so a decoy makes two producers, not zero.
+    claim = re.compile(r"^\s+id:\s*['\"]?" + re.escape(step_id) + r"['\"]?\s*(?:#.*)?$")
     producer = [
         step
-        for step in _job_steps(jobs[filter_job])
-        if any((m := STEP_ID_RE.match(line)) and m.group(1) == step_id for line in step)
+        for step in _steps_by_indent(jobs[filter_job])
+        if any(claim.match(line) for line in step)
     ]
-    script = _step_run(producer[0]) if producer else ""
-    if not all(token in script for token in CLASSIFIER_INVOCATION):
+    _check_filter_step(producer, filter_job, step_id)
+
+
+def _steps_by_indent(lines: list[str]) -> list[list[str]]:
+    """Split a job's ``steps:`` list as YAML does: by indentation alone.
+
+    A step runs to the next ``- `` at the list's own indent; anything deeper,
+    even a run-block line shaped like ``- key: value``, stays in it. A line
+    shallower than the list (a job key after ``steps:``) ends the list.
+    """
+    steps: list[list[str]] = []
+    indent: int | None = None
+    for line in lines:
+        if indent is None:
+            if STEP_START_RE.match(line):
+                indent = _indent(line)
+                steps.append([line])
+            continue
+        if line.strip() and not line.lstrip().startswith("#") and _indent(line) < indent:
+            break
+        if line.strip() and _indent(line) == indent and line.lstrip().startswith("- "):
+            steps.append([line])
+        else:
+            steps[-1].append(line)
+    return steps
+
+
+def _check_filter_step(producer: list[list[str]], filter_job: str, step_id: str) -> None:
+    """Fail unless the one step producing the answer is ``FILTER_STEP`` exactly.
+
+    A step that calls ``python scripts/floor_check.py`` runs the pull request's
+    own copy, which can classify its own floor-core change as clean and skip
+    the sign-off (FLOOR.md clause iii). Trailing blank lines and comments
+    outside the ``run:`` block are dropped; nothing else is normalised.
+    """
+    text = ""
+    if len(producer) == 1:
+        lines = list(producer[0])
+        while lines and (
+            not lines[-1].strip()
+            or (lines[-1].lstrip().startswith("#") and _indent(lines[-1]) <= 8)
+        ):
+            lines.pop()
+        text = "\n".join(lines) + "\n"
+    if text != FILTER_STEP:
+        found = "no such step" if not producer else (
+            f"{len(producer)} steps carry that id" if len(producer) > 1
+            else "its text differs"
+        )
         raise AnchorError(
-            f"job {filter_job!r} forwards `steps.{step_id}.outputs."
-            f"{FLOOR_CORE_OUTPUT}` but step {step_id!r} does not run "
-            f"`{CLASSIFIER_INVOCATION[0]} ... {CLASSIFIER_INVOCATION[1]}` "
-            f"({'no such step' if not producer else 'its script never invokes it'}). "
-            "The floor-core answer has to come from the script's classification "
-            "(FLOOR.md clause iii), not from a step that decides on its own."
+            f"step {step_id!r} of job {filter_job!r}, which produces "
+            f"{FLOOR_CORE_OUTPUT!r}, is not the fixed filter step ({found}). "
+            "The floor-core answer must come from the BASE ref's copy of "
+            "scripts/floor_check.py (`path-filter`), failing closed: the pull "
+            "request's own copy can classify its own change as clean and skip the "
+            "sign-off (FLOOR.md clause iii). Restore the step to "
+            "floor_anchor.FILTER_STEP, or change both in one signed-off pull request."
         )
 
 
-def _job_steps(lines: list[str]) -> list[list[str]]:
-    """Split a job's lines into its steps (the lines before the first are dropped)."""
-    steps: list[list[str]] = []
-    for line in lines:
-        if STEP_START_RE.match(line):
-            steps.append([line])
-        elif steps:
-            steps[-1].append(line)
-    return steps
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
 
 
 def _step_guard(step: list[str]) -> str | None:
@@ -909,7 +977,7 @@ def _check_refusal_is_red(
             )
         steps = [
             (guard, _step_run(step))
-            for step in _job_steps(lines)
+            for step in _steps_by_indent(lines)
             if (guard := _step_guard(step)) is not None
         ]
 

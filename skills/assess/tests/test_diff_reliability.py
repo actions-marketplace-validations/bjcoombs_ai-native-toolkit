@@ -1,4 +1,4 @@
-"""Tests for lib/diff_reliability.py: whether the cross-run diff can be trusted
+"""Tests for lib/complexity/diff_reliability.py: whether the cross-run diff can be trusted
 (version stamps, tool versions, schema changes).
 
 Moved out of test_assess_core.py when assess_core's helpers split into
@@ -9,14 +9,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from assess_core import build_run_context
-from lib import diff_reliability
+from assess_core import build_and_publish_run
+import lib.complexity.diff_reliability as diff_reliability
 
 
 def test_diff_is_reliable_pure_matrix() -> None:
     """Direct unit coverage of the pure reliability decision, independent of the
     full pipeline."""
-    from lib.diff_reliability import _diff_is_reliable
+    from lib.complexity.diff_reliability import _diff_is_reliable
 
     # Missing prior version stamp.
     assert _diff_is_reliable(None, "1.0.0", 1, 1) == (
@@ -50,13 +50,13 @@ def test_diff_unreliable_when_prior_snapshot_lacks_version_stamp(tmp_path: Path)
         # No plugin_version: seeded by hand / written by an older plugin.
         "files_scored": 50, "loc": {}, "ccn": {},
         "top_hotspots": [{"path": "src/old.go", "loc": 500, "ccn": 20, "commits": 5}],
-    }))
+    }), encoding="utf-8")
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "plugin_version": "1.12.0",
         "files_scored": 55, "loc": {}, "ccn": {},
         "top_hotspots": [{"path": "src/new.go", "loc": 400, "ccn": 18, "commits": 4}],
-    }))
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    }), encoding="utf-8")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff_reliable"] is False
     assert ctx["diff_version_note"] == "version not stamped in prior snapshot"
     assert ctx["diff_trend_reset"] is False
@@ -71,9 +71,9 @@ def test_diff_reliable_when_plugin_versions_match(tmp_path: Path) -> None:
         "plugin_version": "1.12.0", "files_scored": 50, "loc": {}, "ccn": {},
         "top_hotspots": [{"path": "src/a.go", "loc": 500, "ccn": 20, "commits": 5}],
     }
-    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(stats))
-    (assess_dir / "complexity-stats.json").write_text(json.dumps(stats))
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    (assess_dir / "complexity-stats.prior.json").write_text(json.dumps(stats), encoding="utf-8")
+    (assess_dir / "complexity-stats.json").write_text(json.dumps(stats), encoding="utf-8")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff_reliable"] is True
     assert ctx["diff_version_note"] is None
 
@@ -93,10 +93,10 @@ def _seed_prior_current(
     }
     (assess_dir / "complexity-stats.prior.json").write_text(
         json.dumps({**base, **prior_extra})
-    )
+    , encoding="utf-8")
     (assess_dir / "complexity-stats.json").write_text(
         json.dumps({**base, **current_extra})
-    )
+    , encoding="utf-8")
     return repo
 
 
@@ -109,7 +109,7 @@ def test_diff_reliable_across_patch_bump_keeps_gate_armed(tmp_path: Path) -> Non
         {"plugin_version": "1.54.0", **stamp},
         {"plugin_version": "1.54.1", **stamp},
     )
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff_reliable"] is True
     assert ctx["diff_version_note"] is None
     assert ctx["diff_trend_reset"] is False
@@ -123,7 +123,7 @@ def test_diff_unreliable_on_lizard_version_change_names_tool(tmp_path: Path) -> 
         {"plugin_version": "1.54.1", "schema_version": 1, "lizard_version": "1.22.0"},
         {"plugin_version": "1.54.1", "schema_version": 1, "lizard_version": "1.23.0"},
     )
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff_reliable"] is False
     assert "lizard" in ctx["diff_version_note"]
     assert "1.22.0->1.23.0" in ctx["diff_version_note"]
@@ -139,7 +139,7 @@ def test_diff_major_bump_resets_trend(tmp_path: Path) -> None:
         {"plugin_version": "1.54.1", **stamp},
         {"plugin_version": "2.0.0", **stamp},
     )
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff_reliable"] is False
     assert ctx["diff_trend_reset"] is True
     assert "major version changed 1.54.1->2.0.0" in ctx["diff_version_note"]
@@ -153,7 +153,7 @@ def test_diff_unreliable_on_schema_change(tmp_path: Path) -> None:
         {"plugin_version": "1.54.1", "schema_version": 1, "lizard_version": "1.23.0"},
         {"plugin_version": "1.54.2", "schema_version": 2, "lizard_version": "1.23.0"},
     )
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["diff_reliable"] is False
     assert "schema version changed 1->2" in ctx["diff_version_note"]
     assert ctx["diff_trend_reset"] is False
@@ -168,7 +168,7 @@ def test_tool_versions_surface_in_run_context(tmp_path: Path) -> None:
         {"plugin_version": "1.54.1", "schema_version": 1, "lizard_version": "1.23.0",
          "scc_version": "3.7.0"},
     )
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-22")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
     assert ctx["tool_versions"] == {"lizard": "1.23.0", "scc": "3.7.0"}
     assert ctx["prior_tool_versions"] == {"lizard": "1.23.0"}
     assert ctx["schema_version"] == 1
@@ -185,3 +185,24 @@ def test_stats_tool_versions_reads_every_backend_by_language_tool() -> None:
         "tool_versions": {"x": "y"}, "scc_version_extra": "no",
     })
     assert got == {"lizard": "1.23.0", "scc": "3.7.0", "dart-scanner": "1"}
+
+
+def test_run_contexts_that_differ_only_in_timings_produce_no_diff(tmp_path: Path) -> None:
+    """#1380: the timings block differs on every run, so it must not move the cross-run
+    diff. Two runs over the same stats, the first run's timings rewritten to differ,
+    give the same diff with the toolchain still comparable, and no sidecar holds timings."""
+    stamp = {"plugin_version": "1.54.1", "schema_version": 1, "lizard_version": "1.23.0"}
+    repo = _seed_prior_current(tmp_path, stamp, stamp)
+    first = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
+    ctx_path = repo / ".assess" / "run-context.json"
+    on_disk = json.loads(ctx_path.read_text(encoding="utf-8"))
+    on_disk["timings"] = {"total_seconds": 999.0, "stages": {"setup": 999.0}, "scans": {"run_header": 999.0}}
+    ctx_path.write_text(json.dumps(on_disk), encoding="utf-8")
+
+    second = build_and_publish_run(repo_root=repo, run_date="2026-05-22")
+    assert first["timings"] != on_disk["timings"] != second["timings"]
+    for key in ("diff", "diff_detail", "diff_reliable", "diff_version_note", "diff_trend_reset"):
+        assert second[key] == first[key], key
+    assert second["diff_reliable"] is True
+    for sidecar in (repo / ".assess").glob("complexity-stats*.json"):
+        assert "timings" not in json.loads(sidecar.read_text(encoding="utf-8"))

@@ -25,8 +25,15 @@ neither is overloaded:
   - The entry point carries a blue ring so the navigation root is obvious even
     though colour now means staleness.
 
-Reuses ``lib.doc_graph`` (structure), ``lib.doc_graph_layout`` (radial shells,
-node classes, ghost grouping) and ``lib.doc_staleness`` (the staleness
+The written SVG is scoped (``lib.svg_scope``): a root class, every style selector
+under it and every id prefixed, so it can be inlined beside other diagrams (#1358).
+Each doc circle and broken-link ghost carries its tooltip values as data attributes
+(``_NodePainter.data``; a ghost has ``data-path``, ``data-status="broken"``,
+``data-sources`` and ``data-source-count``), so a host page can show them without
+parsing the ``<title>`` (#1360).
+
+Reuses ``lib.docs.doc_graph`` (structure), ``lib.docs.doc_graph_layout`` (radial shells,
+node classes, ghost grouping) and ``lib.docs.doc_staleness`` (the staleness
 metric) so the picture matches the Layer 0 score exactly, and folds the separate
 docs-staleness treemap into this one artifact.
 
@@ -40,21 +47,26 @@ import argparse
 import html
 import math
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Without uv the PEP 723 dependencies may be absent: print the
+# install line and exit 1 before the first third-party import, not a traceback (#752).
+from lib.tool_lookup import require_packages
+require_packages((("networkx", "networkx"), ("numpy", "numpy"), ("matplotlib", "matplotlib")))
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib.doc_graph import DocGraphResult, build_doc_graph
-from lib.doc_graph_layout import classify_node, group_broken_links, radial_shells
+from lib.docs.doc_graph import DocGraphResult, build_doc_graph
+from lib.docs.doc_graph_layout import classify_node, group_broken_links, radial_shells
 from lib.assess_config import load_working_notes_config, resolve_excludes
-from lib.doc_staleness import analyze_doc_staleness
+from lib.docs.doc_staleness import analyze_doc_staleness
 from lib.run_context_types import BrokenLink
-from lib.treemap_render import adaptive_cap, blend_to_grey, plural, rgba_to_hex
+from lib.complexity.treemap_render import adaptive_cap, blend_to_grey, plural, rgba_to_hex
+from lib.svg_scope import SCOPES, scope_svg
+from lib.fleet.fleet_svg import data_attrs
 
 # Colour-blind-safe by default. The status palette uses the Okabe-Ito set
 # (distinguishable under all common colour-vision deficiencies); the staleness
@@ -157,7 +169,7 @@ def _radial_positions(graph: nx.DiGraph, entries: set[str], cx: float, cy: float
     rim. The plot is centred at (cx, cy) and scaled to radius `fit`.
     """
     # Shell assignment (the BFS/distance logic) lives in
-    # lib.doc_graph_layout.radial_shells, which is unit-tested; here we only turn the
+    # lib.docs.doc_graph_layout.radial_shells, which is unit-tested; here we only turn the
     # shells into x/y coordinates.
     shells = radial_shells(graph, entries)
     if not shells:
@@ -169,7 +181,7 @@ def _radial_positions(graph: nx.DiGraph, entries: set[str], cx: float, cy: float
 
 
 def _render_ghosts(broken_links: list[BrokenLink], pos: Positions, radius: Callable[[str], float],
-                   show_labels: bool = False) -> str:
+                   show_labels: bool = False, site_roots: Iterable[str] = ()) -> str:
     """Draw one 'ghost' node per missing file — not per broken link. Several links
     to the same absent target (e.g. README.md and CONTRIBUTING.md both pointing at
     a missing CLAUDE.md) collapse to a single ghost they all tether to, so the map
@@ -183,7 +195,7 @@ def _render_ghosts(broken_links: list[BrokenLink], pos: Positions, radius: Calla
     if not broken_links:
         return ""
     out: list[str] = []
-    for gi, group in enumerate(group_broken_links(broken_links)):
+    for gi, group in enumerate(group_broken_links(broken_links, site_roots)):
         key = group["target"]
         sources = [s for s in group["sources"] if s in pos]
         if not sources:
@@ -207,9 +219,10 @@ def _render_ghosts(broken_links: list[BrokenLink], pos: Positions, radius: Calla
             f"BROKEN LINK ({n} source{'s' if n != 1 else ''})\n"
             f"{srcs} -> {key}\nmissing file: create it or fix the links",
             quote=False)
+        data = data_attrs({"path": key, "status": "broken", "sources": srcs, "source-count": n})
         out.append(
             f'<circle cx="{gx:.1f}" cy="{gy:.1f}" r="7" fill="#ffffff" '
-            f'stroke="{GHOST_COLOR}" stroke-width="1.6" stroke-dasharray="3,2">'
+            f'stroke="{GHOST_COLOR}" stroke-width="1.6" stroke-dasharray="3,2"{data}>'
             f'<title>{tip}</title></circle>'
         )
         if show_labels:
@@ -260,10 +273,11 @@ def _staleness_channels(
     """Per-node days stale, subject churn, and the hatch fill for unmeasured docs.
 
     A node the staleness scan never measured (a `.claude/` doc a reference
-    brought in) is hatched, not painted as if a 0d / zero-churn value were known."""
+    brought in, or every doc when the scan returned none) is hatched, not painted
+    as if a 0d / zero-churn value were known (#1360)."""
     days = {x: float(staleness.get(x, {}).get("last_commit_days") or 0) for x in nodes}
     churn = {x: float(staleness.get(x, {}).get("code_churn_in_window") or 0) for x in nodes}
-    unmeasured = {x: UNMEASURED_FILL for x in nodes if staleness and x not in staleness}
+    unmeasured = {x: UNMEASURED_FILL for x in nodes if x not in staleness}
     return days, churn, unmeasured
 
 
@@ -293,7 +307,9 @@ class _NodePainter:
         self.size_max = max(self.sizes.values(), default=1.0) or 1.0
         self.cmap = plt.get_cmap(STALENESS_CMAP)
         self.days, self.churn, self.unmeasured = _staleness_channels(nodes, staleness or {})
-        measured = [x for x in nodes if x not in self.unmeasured]
+        # Docs the staleness scan measured: the fill, tooltip and data attributes agree (#1360).
+        self.stale_measured = {x for x in nodes if x not in self.unmeasured}
+        measured = [x for x in nodes if x in self.stale_measured]
         self.day_cap, _ = adaptive_cap([self.days[x] for x in measured])
         self.churn_cap, _ = adaptive_cap([self.churn[x] for x in measured])
 
@@ -330,9 +346,25 @@ class _NodePainter:
             return ORPHAN_RING, 1.8, ' stroke-dasharray="3,2"'
         return "#b8b8b8", 1.0, ""
 
+    def data(self, node: str, status: str) -> str:
+        """The tooltip's values as data attributes (#1360): ``data-path``, ``data-lines`` or
+        ``data-centrality``, ``data-in``, ``data-out``, ``data-status`` and, coloured by
+        staleness with the doc in the staleness scan, ``data-stale-days`` and
+        ``data-subject-churn``; a doc the scan did not measure has neither, never 0."""
+        size = self.sizes.get(node, 0)
+        measured = self.colour == "staleness" and node in self.stale_measured
+        values: dict[str, str | int | None] = {
+            "path": node,
+            "lines": round(size) if self.size_mode == "lines" else None,
+            "centrality": None if self.size_mode == "lines" else f"{size:.3f}",
+            "in": self.in_deg.get(node, 0), "out": self.out_deg.get(node, 0), "status": status,
+            "stale-days": f"{self.days[node]:.0f}" if measured else None,
+            "subject-churn": f"{self.churn[node]:.0f}" if measured else None}
+        return data_attrs(values)
+
     def tooltip(self, node: str, status: str) -> str:
         days_txt = "" if self.colour != "staleness" else (
-            "staleness not measured" if node in self.unmeasured
+            "staleness not measured" if node not in self.stale_measured
             else f"{self.days[node]:.0f}d stale, subject churn {self.churn[node]:.0f}")
         return html.escape(
             f"{node}\n{self.size_text(node)} · in {self.in_deg.get(node, 0)} · "
@@ -443,7 +475,7 @@ def _node_circles(nodes: list[str], pos: Positions, painter: _NodePainter,
         stroke, sw, dash = painter.stroke(status)
         out.append(
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" fill="{painter.fill(node)}" '
-            f'stroke="{stroke}" stroke-width="{sw}"{dash}>'
+            f'stroke="{stroke}" stroke-width="{sw}"{dash}{painter.data(node, status)}>'
             f'<title>{painter.tooltip(node, status)}</title></circle>'
         )
         if show_labels and (status == "entry" or painter.degree(node) > 0):
@@ -481,11 +513,12 @@ def render(result: DocGraphResult, out_path: Path, repo_root: Path, *, layout: s
         parts.extend(_isolated_panel(len(isolated), web_right, cw, ch))
     parts.extend(_edge_lines(graph, pos, painter.radius))
     parts.extend(_node_circles(nodes, pos, painter, show_labels))
-    parts.append(_render_ghosts(result.broken_links, pos, painter.radius, show_labels))
+    parts.append(_render_ghosts(result.broken_links, pos, painter.radius, show_labels,
+                                graph.graph.get("site_roots", ())))
     parts.append(_title(result, n, cw))
     parts.append(_legend(painter.size_label, layout, colour, cw, ch, footer))
     parts.append('</svg>')
-    out_path.write_text("\n".join(parts), encoding="utf-8")
+    out_path.write_text(scope_svg("\n".join(parts), SCOPES["doc-graph"]), encoding="utf-8")
 
     print(f"wrote {out_path}  ({_graph_counts(result, n)})")
     print(f"orphan-rate {result.orphan_rate:.0%}  reachable-from-entry "
@@ -505,7 +538,8 @@ def _title(result: DocGraphResult, n: int, cw: float) -> str:
     """Two centred lines at the top: headline + one-line stats."""
     mid = cw / 2
     links = len(result.broken_links)
-    ghosts = len(group_broken_links(result.broken_links))
+    roots = result.graph.graph.get("site_roots", ()) if result.graph is not None else ()
+    ghosts = len(group_broken_links(result.broken_links, roots))
     if not links:
         broken_clause = ""
     elif ghosts < links:
@@ -548,7 +582,7 @@ def _legend(size_label: str, layout: str, colour: str, cw: float, ch: float,
         out.append(f'<text x="{gx - 6:.0f}" y="{y - 16:.0f}" font-size="12" fill="#555" '
                    'text-anchor="end">stable</text>')
         out.append(f'<rect x="{gx:.0f}" y="{y - 27:.0f}" width="110" height="12" rx="3" fill="url(#stalegrad)"/>')
-        out.append(f'<text x="{gx + 116:.0f}" y="{y - 16:.0f}" font-size="12" fill="#555">lying map</text>')
+        out.append(f'<text x="{gx + 116:.0f}" y="{y - 16:.0f}" font-size="12" fill="#555">stale map</text>')
         ux = mid - 125
         out.append(f'<circle cx="{ux:.0f}" cy="{y - 20:.0f}" r="8" fill="{UNMEASURED_FILL}" '
                    'stroke="#b8b8b8" stroke-width="1"/>')
@@ -617,7 +651,7 @@ def main() -> int:
         return 1
 
     # Honour the same excludes the scorer applies (`.assess/config.toml` plus
-    # any `--exclude`) so the SVG and `lib.doc_graph` compute over the identical
+    # any `--exclude`) so the SVG and `lib.docs.doc_graph` compute over the identical
     # doc set rather than reporting different doc counts for one run (issue #177).
     extra_dirs, extra_patterns = resolve_excludes(root, args.exclude)
     working_notes = load_working_notes_config(root)
@@ -640,7 +674,8 @@ def main() -> int:
     staleness_block = analyze_doc_staleness(
         root, doc_to_code_edges=result.doc_to_code_edges,
         extra_exclude_dirs=extra_dirs,
-        extra_exclude_patterns=extra_patterns)
+        extra_exclude_patterns=extra_patterns,
+        working_notes_docs=result.working_notes_docs)
     staleness = {d["path"]: d for d in staleness_block.get("docs", [])}
 
     out = args.out or Path(f"doc-graph-{root.name}.svg")

@@ -19,8 +19,10 @@ from collections.abc import Callable
 from fnmatch import fnmatch
 from pathlib import Path
 
+
 import lib.test_pressure as tp
-from lib import doc_graph, structure_graph
+import lib.graph.structure_graph as structure_graph
+import lib.docs.doc_graph as doc_graph
 from lib.test_pressure import mutation, mutmut3
 from lib.test_pressure import run_bounded_mutation, scan_test_pressure
 
@@ -28,6 +30,9 @@ _STATS_FAILED = "failed to collect stats. runner returned 1"
 _DEPRECATION = ("mutmut/configuration.py:143: UserWarning: The config "
                 "paths_to_mutate is deprecated. Please rename it to source_paths\n"
                 '  warnings.warn("The config paths_to_mutate is deprecated.")\n')
+
+
+_CALC_TEST = "from pkg import calc\n\n\ndef test_add():\n    assert calc.add(1, 2) == 3\n"
 
 
 def _write(root: Path, rel: str, text: str = "") -> None:
@@ -189,6 +194,7 @@ def test_root_package_copies_the_rest_of_the_repo_into_mutants(
         tmp_path: Path, monkeypatch) -> None:
     _write(tmp_path, ".config/settings.json", "{}")
     _write(tmp_path, "pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    _write(tmp_path, "tests/test_calc.py", _CALC_TEST)  # the importing suite (#1882)
     _write(tmp_path, "tests/test_x.py", "")
     _as_mutmut3(monkeypatch)
     monkeypatch.setattr(tp.subprocess, "run", _fake_mutmut(
@@ -203,12 +209,13 @@ def test_scratch_copy_is_a_git_repository_at_the_copied_tree(
     """A test that asks git about HEAD finds the copied files there."""
     _write(tmp_path, "FLOOR.md", "floor")
     _write(tmp_path, "pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    _write(tmp_path, "tests/test_calc.py", _CALC_TEST)  # the importing suite (#1882)
     _git_repo(tmp_path)
     _as_mutmut3(monkeypatch)
 
     def suite(cwd: Path) -> bool:
         proc = subprocess.run(["git", "show", "HEAD:FLOOR.md"], cwd=cwd,
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False)
         return proc.stdout == "floor"
 
     monkeypatch.setattr(tp.subprocess, "run", _fake_mutmut(suite, []))
@@ -391,7 +398,8 @@ def test_groups_share_one_timeout_budget(tmp_path: Path, monkeypatch) -> None:
                              opt_in=True)
     assert len(runs) == 1
     assert len(copies) == 1  # a spent budget skips the second copy too
-    assert r["groups"][1]["reason"] == f"exceeded {tp.MUTATION_TIMEOUT}s timeout"
+    assert r["groups"][1]["reason"].startswith(
+        f"ran out of the {tp.MUTATION_TIMEOUT}s mutation budget before this package started")
 
 
 # ── units ────────────────────────────────────────────────────────────────────
@@ -420,8 +428,8 @@ def test_ancestors_are_mirrored_one_level_down(tmp_path: Path) -> None:
     assert not (tool / "tool").exists()
     # the root into pkgs/, nothing overwritten, VCS and tool state left out
     assert (pkgs / "docs" / "a.md").is_file()
-    assert (pkgs / "shared.txt").read_text() == "pkgs/shared.txt"
-    assert (tool / "README.md").read_text() == "pkgs/tool/README.md"
+    assert (pkgs / "shared.txt").read_text(encoding="utf-8") == "pkgs/shared.txt"
+    assert (tool / "README.md").read_text(encoding="utf-8") == "pkgs/tool/README.md"
     assert not (pkgs / ".git").exists() and not (pkgs / ".assess").exists()
     # nearest level first: the package holds the parent's entries, not the root's
     assert not (tool / "docs").exists()
@@ -441,10 +449,10 @@ def test_scratch_git_snapshot_includes_the_mirrored_tree(
     def suite(cwd: Path) -> bool:
         root = (cwd / "mutants" / "tests" / "test_x.py").parents[2]
         proc = subprocess.run(["git", "grep", "-l", "ANCHOR", "HEAD"], cwd=root,
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False)
         found = [line.split(":", 1)[1] for line in proc.stdout.splitlines()]
         status = subprocess.run(["git", "status", "--porcelain"], cwd=root,
-                                capture_output=True, text=True, check=False).stdout
+                                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False).stdout
         clean = all(line.endswith("mutants/") for line in status.splitlines())
         return found == ["skills/m/SKILL.md"] and (root / found[0]).is_file() and clean
 
@@ -463,6 +471,7 @@ def test_root_config_and_suite_never_shadow_a_setup_cfg_package(
     _write(tmp_path, "lib/x.py", "")
     _write(tmp_path, "pkg/setup.py", "")
     _write(tmp_path, "pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    _write(tmp_path, "tests/test_calc.py", _CALC_TEST)  # the importing suite (#1882)
     _as_mutmut3(monkeypatch)
     runs: list[Path] = []
 
@@ -520,7 +529,7 @@ def test_tool_error_line_keeps_a_raised_warning() -> None:
 
 
 def test_mutant_glob_follows_mutmut_naming() -> None:
-    assert mutmut3._mutant_glob("src/lib/doc_staleness.py") == "lib.doc_staleness.*"
+    assert mutmut3._mutant_glob("src/lib/docs/doc_staleness.py") == "lib.docs.doc_staleness.*"
     assert mutmut3._mutant_glob("pkg/calc.py") == "pkg.calc.*"
     assert mutmut3._mutant_glob("pkg/__init__.py") == "pkg.*"
     assert mutmut3._mutant_glob("src.py") == "src.*"

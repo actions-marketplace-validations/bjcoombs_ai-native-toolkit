@@ -1,7 +1,8 @@
-<!-- assess:run_id=20261011125246-0d249381 artifact_schema_version=1.4.0 -->
+<!-- assess:run_id=20261120202111-d1e8fc2e artifact_schema_version=1.18.0 -->
 # Hotspot: `skills/assess/scripts/lib/wiki_writer.py`
 
-_First flagged: 2026-10-07. Last seen: 2026-10-11. Status: persistent._
+_First flagged: 2026-10-07. Last seen: 2026-11-20. Status: retired - file deleted._
+> **Retired:** the source file was absent from disk at the latest run (deleted, moved, or renamed). This page is preserved for history and no longer describes a live file.
 
 ## Current metrics
 
@@ -25,6 +26,8 @@ _First flagged: 2026-10-07. Last seen: 2026-10-11. Status: persistent._
 | 2026-10-08 | de900b5c | 534 | 170 | 17 | persistent |
 | 2026-10-08 | 32cb78d4 | 534 | 170 | 17 | persistent |
 | 2026-10-11 | 0d249381 | 534 | 170 | 17 | persistent |
+| 2026-11-20 | 2e2af36e | 534 | 170 | 17 | persistent |
+| 2026-11-20 | d1e8fc2e | 534 | 170 | 17 | persistent |
 
 ## Briefing for editing this file
 

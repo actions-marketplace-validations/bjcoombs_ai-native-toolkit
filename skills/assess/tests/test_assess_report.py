@@ -7,7 +7,9 @@ boundary - it must NOT reproduce the LLM-only 0-8 score or Top 3 Actions.
 """
 from __future__ import annotations
 
+import io
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -50,7 +52,7 @@ def _full_ctx() -> dict:
             "ccn": {"max": 169.0, "p50": 31.0, "p95": 107.35, "basis": "file-aggregate"},
             "top_hotspots": [
                 {"path": "scripts/assess_core.py", "loc": 493, "ccn": 106.0, "commits": 14},
-                {"path": "lib/doc_graph.py", "loc": 514, "ccn": 169.0, "commits": 7},
+                {"path": "lib/docs/doc_graph.py", "loc": 514, "ccn": 169.0, "commits": 7},
             ],
         },
         "diff": {"graduated": 1, "regressed": 1, "new": 1, "persistent": 1},
@@ -65,10 +67,10 @@ def _full_ctx() -> dict:
             "concerns": [{"name": "hidden_coupling", "count": 5}],
             "safe_zones": 1,
             "total_concerns": 5,
-            "summary_text": "5 structural concerns (5 hidden coupling), 1 safe zone.",
+            "summary_text": "5 structural notes (5 hidden coupling), 1 safe zone.",
         },
         "findings_markdown": (
-            "## Cross-Layer Findings (Keyhole Readiness)\n\n"
+            "## Cross-Practice Findings (Keyhole Readiness)\n\n"
             "### hidden_coupling\n\n"
             "Action: investigate the seam\n\n"
             "Paths:\n- scripts\n- scripts/tests\n"
@@ -280,7 +282,7 @@ def test_full_render_substitute_is_strict() -> None:
 def test_minimal_render_uses_fallbacks() -> None:
     report = render_report(_minimal_ctx(), "tiny")
     assert "_No hotspots identified._" in report
-    assert "_No cross-layer findings recorded._" in report
+    assert "_No cross-practice findings recorded._" in report
     assert "_Keyhole readiness summary unavailable._" in report
     assert "first recorded snapshot" in report
     assert "$" not in report
@@ -299,7 +301,7 @@ def test_hotspots_table_rows_and_header() -> None:
     out = render_hotspots_table(_full_ctx())
     assert "| Path | LOC | CCN | Commits |" in out
     assert "| `scripts/assess_core.py` | 493 | 106 | 14 |" in out
-    assert "| `lib/doc_graph.py` | 514 | 169 | 7 |" in out
+    assert "| `lib/docs/doc_graph.py` | 514 | 169 | 7 |" in out
 
 
 def test_hotspots_table_missing_metric_renders_question_mark() -> None:
@@ -323,7 +325,7 @@ def test_hotspots_table_caps_at_ten_rows() -> None:
 
 def test_keyhole_summary_consumed_verbatim() -> None:
     out = render_keyhole_summary(_full_ctx())
-    assert out == "5 structural concerns (5 hidden coupling), 1 safe zone."
+    assert out == "5 structural notes (5 hidden coupling), 1 safe zone."
 
 
 def test_keyhole_summary_missing_fallback() -> None:
@@ -332,15 +334,16 @@ def test_keyhole_summary_missing_fallback() -> None:
 
 def test_findings_section_verbatim() -> None:
     out = render_findings_section(_full_ctx())
-    assert out.startswith("## Cross-Layer Findings (Keyhole Readiness)")
+    assert out.startswith("## Cross-Practice Findings (Keyhole Readiness)")
     assert "### hidden_coupling" in out
     assert "Action: investigate the seam" in out
 
 
 def test_findings_section_empty_fallback() -> None:
-    assert render_findings_section({"findings_markdown": "   "}) == \
-        "_No cross-layer findings recorded._"
-    assert render_findings_section({}) == "_No cross-layer findings recorded._"
+    # the section keeps its heading above the fallback line (#1253)
+    empty = "## Cross-Practice Findings (Keyhole Readiness)\n\n_No cross-practice findings recorded._"
+    assert render_findings_section({"findings_markdown": "   "}) == empty
+    assert render_findings_section({}) == empty
 
 
 # --------------------------------------------------------------------------
@@ -603,6 +606,33 @@ def test_main_writes_report_file(tmp_path: Path, capsys: pytest.CaptureFixture) 
     assert str(out_path) in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("remote", "title"), [
+    ("git@github.com:owner/real-repo.git", "real-repo"),
+    ("https://gitlab.example.com/group/sub/real-repo.git", "real-repo"),
+    ("C:\\repos\\real-repo.git", "real-repo"),
+    ("C:/repos/real-repo.git", "real-repo"),
+    ("C:\\repos\\real-repo\\", "real-repo"),
+    (None, "assess-snapshot-2026-11-24"),
+    ("file:///somewhere/real-repo.git", "assess-snapshot-2026-11-24"),
+])
+def test_main_titles_the_report_with_the_repository_name(
+        tmp_path: Path, capsys: pytest.CaptureFixture, remote: str | None, title: str) -> None:
+    """#1230: a checkout whose directory differs from the repository is titled with the
+    name from its origin remote, the name only; with no remote, the directory name."""
+    checkout = tmp_path / "assess-snapshot-2026-11-24"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    if remote is not None:
+        subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", remote], check=True)
+    _seed_run_context(checkout, _full_ctx())
+    assert main([str(checkout), "--stdout"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"# Deterministic Assessment Snapshot: {title}\n")
+    first = out.splitlines()[0]
+    assert "owner" not in first and "group" not in first and "repos" not in first
+    assert "\\" not in first
+
+
 def test_main_stdout_does_not_write_file(tmp_path: Path,
                                          capsys: pytest.CaptureFixture) -> None:
     _seed_run_context(tmp_path, _full_ctx())
@@ -611,6 +641,19 @@ def test_main_stdout_does_not_write_file(tmp_path: Path,
     assert not (tmp_path / ".assess" / "deterministic-report.md").exists()
     out = capsys.readouterr().out
     assert "# Deterministic Assessment Snapshot:" in out
+
+
+def test_main_stdout_is_utf8_under_a_cp1252_console(tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Windows console is cp1252 with CRLF; the report's "·" must still reach a pipe as UTF-8, LF."""
+    _seed_run_context(tmp_path, _full_ctx())
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252", newline="\r\n")
+    monkeypatch.setattr("sys.stdout", console)
+    monkeypatch.setattr("assess_report.render_report", lambda _ctx, _name, _dir=None: "Step 3 \u00b7 next\n")
+    assert main([str(tmp_path), "--stdout"]) == 0
+    console.flush()
+    assert raw.getvalue() == "Step 3 \u00b7 next\n".encode("utf-8")
 
 
 def test_main_no_args_usage_error(capsys: pytest.CaptureFixture) -> None:
@@ -678,6 +721,23 @@ def test_generated_header_disclosure_folds_rows_past_the_cap() -> None:
     assert fold.rstrip().endswith("</details>")
 
 
+def test_lying_map_paths_render_before_the_first_fold() -> None:
+    """#1254: a doc that says one thing while the code does another is never folded."""
+    import lib.keyhole.keyhole_signals as ks
+    ctx = _full_ctx()
+    findings = ks.assemble_findings({"lying_map": ["docs/arch.md", "src/core.py"]})
+    ctx["findings_markdown"] = ks.render_findings_markdown(findings, [])
+    ctx["excluded_generated"] = [{"path": f"gen/f{i:02}.sql", "reason": "generated-header"} for i in range(13)]
+    report = render_report(ctx, "demo")
+    fold = report.index("<details>")
+    assert report.index("### lying_map") < fold
+    for path in ("docs/arch.md", "src/core.py"):
+        assert report.index(path) < fold
+    # The disclosure is its own subsection, not part of the last finding or the attention list.
+    heading = report.index("### Excluded as generated")
+    assert report.index("src/core.py") < heading < report.index("13 files excluded from scoring") < fold
+
+
 def test_pruned_finding_paths_disclosure_names_incomplete_rename_map() -> None:
     """A run whose rename map could not be built says so instead of reading
     like a run with nothing dead."""
@@ -691,10 +751,10 @@ def test_pruned_finding_paths_disclosure_names_incomplete_rename_map() -> None:
 
 
 def test_attention_low_signal_disclosed_in_report() -> None:
-    """A low-signal ranking says why only rank 1 is prescribed; false says nothing."""
+    """A held-back tie says why fewer rows are prescribed; false says nothing."""
     assert render_exclusion_disclosure({"attention_low_signal": True}) == (
-        "_Attention ranking is low signal (no attention row lands in more than one "
-        "finding): only rank 1 is prescribed._"
+        "_Attention ranking has a tie (three or more rows share a score): those rows, "
+        "and any ranked below them, are not prescribed._"
     )
     assert render_exclusion_disclosure({"attention_low_signal": False}) == ""
 
@@ -718,3 +778,22 @@ def test_report_code_data_maxima_absent_on_older_snapshot() -> None:
                 if "**Complexity profile:**" in ln)
     assert line == ("- **Complexity profile:** p95 LOC 483.6 (max 761), "
                     "p95 CCN 107.3 (max 169)")
+
+
+def test_the_report_names_the_practices_in_place_before_the_blocking_gate_and_gives_each_why() -> None:
+    """#1334: two rows at their top level are named before the blocking gate; each why follows."""
+    import lib.scoring.level_tally as lt
+    from lib.exec_summary import summarised
+    from lib.scoring.headline import headline
+    from test_level_tally import _in_place_model
+    model = _in_place_model()
+    model["steps"] = [{"step": 1, "name": "Assisted", "gates": []}, {"step": 2, "name": "Supervised", "gates": [
+        {"id": "liveness", "row": "layer-1-liveness", "level": 1}]}]
+    level = lt.level_result(model, {"doc_staleness": {"available": True, "summary": {"stale_pct": 10}},
+                                    "guardrails": {"available": True, "stated_pct": 100}})
+    ctx = {**_minimal_ctx(), "level": level, "headline": summarised(headline(level, model), level, None, model)}
+    report = render_report(ctx, "demo")
+    named = report.index("In place: 2 practices at their top level: doc-freshness; guardrails-stated.")  # fixture titles
+    # #1640: the fixture reads no liveness, so its one gate reads not measured
+    assert named < report.index("Step 2 not measured: the liveness gate") < report.index("## In place") < report.index("## Catalogue")
+    assert all(entry["top"] and entry["why"] in report for entry in level["in_place"])

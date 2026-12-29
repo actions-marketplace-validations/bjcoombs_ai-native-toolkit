@@ -2,12 +2,14 @@
 name: fix-develop
 disable-model-invocation: true
 description: "Autonomous fix loop for failing CI on the repo's default branch"
-argument-hint: "[branch] (optional - defaults to the repo's default branch)"
+argument-hint: "[repo-path] (optional - defaults to the current repo)"
 ---
 
 # Fix Default Branch
 
 Assess failing CI on the repo's default branch (main / develop / etc., or nightly build), create a worktree with a fix, push a PR, and loop until CI passes and review comments are addressed.
+
+**Windows:** run the bash blocks below in Git Bash, which ships with Git for Windows. Installs, PATH notes and the make-free commands are in the [Windows setup guide](../../docs/windows.md).
 
 **Usage**: `/fix-develop [repo-path]` - defaults to current repo context. (Command name is historical; works on whichever branch the repo treats as default.)
 
@@ -46,7 +48,7 @@ If the default branch is green, report "$DEFAULT_BRANCH is healthy, nothing to f
 ```bash
 # For each failing run, get the failed jobs and logs
 RUN_ID=<from step 1>
-gh run view $RUN_ID --json jobs | jq '.jobs[] | select(.conclusion == "FAILURE") | {name, conclusion}'
+gh run view $RUN_ID --json jobs | jq '.jobs[] | select(.conclusion == "failure") | {name, conclusion}'
 gh run view $RUN_ID --log-failed 2>&1 | tail -100
 ```
 
@@ -159,6 +161,7 @@ and the positive-jq-filter pitfalls.
 
 - **Minimal fixes only** - fix what's broken, nothing else
 - **Use positive jq filters** - `select(.state == "FAILURE")` not `select(.state != "SUCCESS")`
+- **Match the case gh prints** - `gh run view` and `gh run list` print job and run conclusions in lower case (`failure`); `gh pr checks` and `gh pr view` print check and review states in upper case (`FAILURE`)
 - **Never work in repo-main** - always create a worktree
 - **Max iterations**: 10 (ask for help after that)
 - **If flaky/infrastructure**: Report and STOP - don't create a PR for transient failures

@@ -5,7 +5,7 @@ description: >
   hot-file map, spawn one ephemeral teammate per unit (or combined group), drive each PR
   through pr-review-merge, smart-merge in waves, recover from crashes, and run a
   retrospective. Source-agnostic — the caller supplies a work-source adapter. A library
-  skill invoked BY the /tm and /issues commands, not run directly by a user (it needs a
+  skill invoked BY the /issues command, not run directly by a user (it needs a
   caller-supplied adapter). TRIGGER when a command needs autonomous multi-unit team
   orchestration to completion — a tag, issue queue, backlog, or set of tickets run to done
   with Agent Teams. For a single PR use pr-review-merge instead; not for one-off single-task
@@ -19,6 +19,8 @@ description: >
 Source-agnostic team orchestration. The caller supplies a **work-source adapter**; this
 skill owns DAG analysis, hot-file combining, team lifecycle, waves, crash recovery, and
 the retrospective. It uses the `pr-review-merge` skill for every PR.
+
+**Windows:** run the bash blocks below in Git Bash, which ships with Git for Windows. Installs, PATH notes and the make-free commands are in the [Windows setup guide](../../docs/windows.md).
 
 ## Work-Source Adapter Contract
 
@@ -61,7 +63,7 @@ If no Marathon Configuration section exists, **advise the user to set one up —
 No Marathon Configuration found in this project's CLAUDE.md.
 
 For best results, add a ## Marathon Configuration section to your project's CLAUDE.md.
-Run `/tm-marathon-config-example` to see the configuration template (it covers both /tm and /issues), then copy and customize it for your project.
+Run `/marathon-config-example` to see the configuration template (it covers /issues), then copy and customize it for your project.
 
 Proceeding with defaults: base branch=main, 1 approval, no bot reviewer rules.
 ```
@@ -79,7 +81,7 @@ The steps below are written for **team mode** — the lead chairs an Agent Team,
 
 Everything else — the DAG analysis, hot-file combining, tracking file, smart-merge, crash recovery, and retrospective — is identical across modes; only the teammate-coordination mechanism differs. Where a step is team-only (the `SendMessage` events, early-shutdown, and idle-ping handling), the phased fallback simply has no equivalent: subagents return rather than message.
 
-**One team per session.** This build allows exactly one implicit team per Claude Code session, and the main session is its permanent lead. A team-mode marathon claims that single team - so do not start another team-mode skill (a second marathon, a `/huddle`) in the *same* session: its teammates would join this marathon's team and share one task list and mailbox. To run two team-mode workstreams at once (two PRDs in flight, or a huddle defining the next PRD while this marathon implements the current one), use a *separate* session - a second terminal with its own worktree. Each session gets its own isolated team (`session-<id>`-named), lead, task list, and mailbox. (Cross-session, the only shared state to watch is Task Master's global tag selection: pass `--tag` on every call or use the MCP tools so two concurrent marathons don't stomp each other's active tag.)
+**One team per session.** This build allows exactly one implicit team per Claude Code session, and the main session is its permanent lead. A team-mode marathon claims that single team - so do not start another team-mode skill (a second marathon, a `/huddle`) in the *same* session: its teammates would join this marathon's team and share one task list and mailbox. To run two team-mode workstreams at once (two PRDs in flight, or a huddle defining the next PRD while this marathon implements the current one), use a *separate* session - a second terminal with its own worktree. Each session gets its own isolated team (`session-<id>`-named), lead, task list, and mailbox.
 
 ## Entry Gate (non-removable)
 
@@ -89,7 +91,7 @@ The contract scripts live in the plugin package (`${CLAUDE_PLUGIN_ROOT}/scripts/
 
 ```bash
 : "${CLAUDE_PLUGIN_ROOT:=.}"   # unset outside an installed plugin: fall back to the current checkout
-python "${CLAUDE_PLUGIN_ROOT}/scripts/contract/start_gate.py" <run-id>   # run-id = the Task Master tag (/tm) or issue-queue slug (/issues)
+python "${CLAUDE_PLUGIN_ROOT}/scripts/contract/start_gate.py" <run-id>   # run-id = the caller's run identifier, e.g. the issue-queue slug (/issues)
 ```
 
 `start_gate.py` fails closed (non-zero) unless the run has freeze evidence (a contract frozen before decomposition per `FLOOR.md` clause ii) or an `operator_signoff`-recorded signed skip. A signed skip is loud, human-authorized, and permanently caps the run at `UNVERIFIED` — it can never certify `PASS`. Do not run Step 1 or spawn any teammate until this gate exits zero. Part of the constitutional floor (`FLOOR.md`); the retro may propose changes to this step but never self-apply them.
@@ -123,6 +125,8 @@ Enumerate work units via the adapter's **enumerate** operation.
    - collapse the wave — if combining would leave fewer than 2 parallel units where the DAG allowed more, you have destroyed the wave, not optimized it; use dependencies instead;
    - fold in a task that *depends on* the others, or a complexity-8+ task — a dependency is a sequencing signal, not a combine signal. Sequence it across PRs; don't serialize it inside one.
 
+   **Small units on one file batch even when the file is not hot.** Two small units that edit the same non-generated file combine under the same ceiling: two PRs there cost two CI cycles, two reviews and a merge of main ([Flow control](references/flow-control.md) rule 4).
+
    Some hot files are touched by *every* PR and want **sequential merge, never combining**: a version counter (`.claude-plugin/plugin.json` `.version`), a changelog, a lockfile. Assign each teammate its target value explicitly at spawn and merge in order (highest version wins) — combining all PRs to dodge a one-line version conflict is the trap, not the fix.
 
    **Version values assigned at spawn are final — never re-message a new version to an in-flight teammate** (it races with PR_CREATED/REVIEW_CLEAR and produces crossed-message churn). If readiness order ends up differing from the planned merge order, that is handled at merge time, not by re-messaging — see [Smart Merge](#smart-merge).
@@ -138,6 +142,10 @@ Enumerate work units via the adapter's **enumerate** operation.
 
    Critical path: <task-ids> (<N> points sequential)
    Parallel capacity: <M> tasks in first wave
+
+   WIP limit: <N> open builder PRs (<CI cycle> min / <per-merge> min per merge, plus 1)
+   Design gate: <units needing a recorded decision, and where each is recorded or pending>
+   Area owners: <area>: <teammate> (<unit ids>)
 
    Combined tasks:
    - Tasks <X>+<Y>: <reason> (single teammate, single PR)
@@ -225,10 +233,18 @@ gh api repos/<owner>/<repo>/branches/$BASE_BRANCH/protection \
 ```
 Store non-required check names in `meta.flaky_checks`.
 
+**Flow data.** Add a `flow` object to the tracking file now and keep it to the end: spawn and PR times per unit, a row per wave with its DAG width, units after combining and the hot files behind each combine, and an event row for each semantic conflict, failed re-check, contract re-freeze, red main and load sample. The CRUD above deletes a `tasks` entry after cleanup; `flow` is never deleted, because Completion computes the flow metrics from it. Shape and recording rules: [Flow metrics](references/flow-metrics.md).
+
 ## Step 3: Spawn Teammates
 
 **Pre-spawn: Read the retro log's open template changes:**
 Before writing any spawn prompt, read the retro log (Marathon Configuration `$RETRO_LOG`) Template Changes table — **skip this step entirely if `$RETRO_LOG` is unset** (defaults supply none), the same escape the completion-time read uses. Apply every row still marked Pending to this run's spawn prompts and lead behaviour now - that is what the table is for. Reading these only at retro time is too late — the same friction then recurs the whole run, which is exactly how past fixes sat unapplied across entire marathons before shipping.
+
+**Pre-spawn: Apply flow control** ([Flow control](references/flow-control.md); each rule there carries its reason and evidence):
+- Spawn only while open builder PRs are below the WIP limit from Step 1. Ready units beyond it wait for a merge, not for a CPU.
+- A unit that changes a public surface (a headline, a badge, a schema, the CLI) or a cross-cutting rule (contract criteria, the manifest format) needs a recorded design decision before it spawns. Contract criteria over a manifest the run is still growing state properties, never entry counts.
+- Route a unit in an owned area to that area's standing teammate.
+- While a module move is in flight or has just merged, name the moved paths in every spawn prompt and say that an edit at an old path is ported by hand to the new one.
 
 **Pre-spawn: Check for already-completed work:**
 Before spawning Wave 1, check recent merged PRs for task keywords to avoid spawning work that's already done:
@@ -256,7 +272,7 @@ Haiku cannot reliably handle review loops — never use for teammates.
 **Combined-group identity:** combining is the primary mechanic, so a teammate often covers several units. Give a combined group one identity derived from its member ids: name `task-<id>-<id>` (e.g. `task-1-2`) — the Agent `name` regex allows only letters, digits, `_`, and `-`, so a `+` in the name is rejected at spawn; branch `<tag>--<id>+<id>--<slug>` and worktree `worktree/<tag>/<id>+<id>--<slug>` may keep `+` (git accepts it in refs and paths). Its complexity is the sum of its members'. The Scope guard and the activity-check `find` path below operate on this combined branch/worktree — substitute the combined id wherever the singular `<task-id>` appears. Mark each member unit in-progress and close each on merge.
 
 **Teammate prompt template:**
-```
+````
 Agent(
   subagent_type: "general-purpose",
   run_in_background: true,
@@ -333,7 +349,7 @@ Each event is a JSON object whose `event` field names the type. Required fields 
 4. The lead owns the claude-review wait + merge, cleans up, and shuts you down at green. After REVIEW_CLEAR you are not re-woken - if more work surfaces the lead spawns a fresh teammate (one task, one teammate). **Approve the lead's `shutdown_request` promptly when it arrives, and after REVIEW_CLEAR do NOT idle-ping or re-send merge-readiness nudges** — the lead owns the merge; re-nudging an already-cleared PR just churns the lead while it holds the claude-review wait.
 """
 )
-```
+````
 
 Spawn all independent teammates in a single message (parallel Task calls).
 
@@ -388,7 +404,7 @@ find ~/dev/github.com/<org>/<repo>/worktree/<tag>/<task-id>--<slug> -mmin -5 -ty
 2. **Periodically** — every ~30 minutes during long marathons to catch stalled teammates early
 
 ```bash
-for PR in $(jq -r '.tasks | to_entries[] | select(.value.status == "working") | .value.pr' "$TRACK_FILE"); do
+for PR in $(jq -r '.tasks | to_entries[] | select(.value.status == "working") | .value.pr' "$TRACK_FILE" | tr -d '\r'); do
   THREADS=$(gh api graphql -f query="query { repository(owner: \"<owner>\", name: \"<repo>\") {
     pullRequest(number: $PR) { reviewThreads(first: 100) { nodes { isResolved } } }
   }}" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length')
@@ -406,10 +422,30 @@ If green with 0 unresolved threads, run smart-merge regardless of teammate messa
 ## Smart Merge
 
 The lead runs smart-merge via the pr-review-merge skill (Smart Merge section): dismiss stale
-bot CRs, verify the five auto-merge criteria, handle UNSTABLE/UNKNOWN, merge in hot-file order.
-On a solo-maintainer repo (0 required approvals) merge with `gh pr merge $PR --squash --delete-branch --admin`
-once the *required* checks are green — a plain merge gets bounced when a non-required check (CodeRabbit,
-an advisory AI review, a regression gate that re-runs on base advance) is mid-run at the merge instant.
+bot CRs, verify the six auto-merge criteria, handle UNSTABLE/UNKNOWN, merge in hot-file order.
+
+**Ways of working:** builder test scope, team size by merge throughput, and the lead's merge gate, which runs before every merge when there is no queue (including the `--admin` merge below): [Ways of working](references/ways-of-working.md).
+
+**When the base branch has a merge queue, the lead enqueues and the queue merges.** Enqueue with
+`gh pr merge $PR --match-head-commit <head sha>` (no strategy flag, never `--admin`, which either merges
+past the queue as a ruleset bypass actor or is refused) or the GraphQL `enqueuePullRequest` mutation, in hot-file order. The queue tests the base plus
+every PR ahead plus this one on the required checks and merges only when they pass, so it replaces the
+lead's manual re-check of a hot PR (main plus the PR, the full suite and `make regen` run by hand before
+merging): a semantic conflict between two individually green PRs now fails the second one's group, and
+`$BASE_BRANCH` stays green. The lead no longer serialises merges behind that re-check, so throughput is
+bounded by CI capacity, not by the lead. What stays with the lead:
+- **The pre-review of hot and contract PRs.** Read the diff of a PR that touches a hot file or a frozen
+  contract's paths before enqueueing it; the queue runs checks, it does not judge intent.
+- **Reacting to a dequeue.** A failed group removes the PR from the queue with a timeline event naming the
+  failing check. Send the failure to the PR's teammate (or a fresh one), and enqueue again once its
+  required checks are green on the new head. A push to a queued PR dequeues it as well.
+- **Confirming the merge.** Enqueueing returns at once; the verified-`MERGED` gate below runs when the
+  queue reports the merge, not after the enqueue call.
+
+**Without a merge queue**, on a solo-maintainer repo (0 required approvals) merge with
+`gh pr merge $PR --squash --delete-branch --admin --match-head-commit "$VERIFIED_SHA"` (the head read before the checks) once the *required* checks are green: a plain merge
+gets bounced when a non-required check (CodeRabbit, an advisory AI review, a regression gate that re-runs
+on base advance) is mid-run at the merge instant. When the lead runs its merge gate, merge with `merge_gate.py ... --merge` instead, which pins the merge to the gated head. On exit 3, run the gate again; never retry with an unpinned merge, and pass `--match-head-commit <gated sha>` to any `--admin` fallback.
 After a merge, close the unit via the adapter's **close on merge** operation, then proceed to
 the wave transition below.
 
@@ -446,7 +482,7 @@ SHA anyway; nothing holds forever on an advisory bot. The reason to flag an AI r
 AI-written docs are exactly where AI-authoring residue (leaked tool-envelope tags, duplicated sections) hides,
 and the reviewer catches it. The minutes of waiting are cheaper than a follow-up PR + patch release.
 
-**A green `claude-review` check is evidence the reviewer completed, not that it reviewed the right head.** The workflow's final-status step now turns the check red when the action exits with `is_error: true`, an empty execution log, or a missing result entry (the silent-success failure seen on four PRs in 2026-09-04), which is why criterion 6 keys on the check run for this bot. Before merging on the strength of a review, confirm the reviewer's sticky summary comment cites the PR **head sha** in its `Commit:` line (or that `claude[bot]` resolved threads on that head). If the check is green but the summary still cites an older sha, the head was not reviewed: re-run the workflow once, and if it fails the same way, stand up a cold local reviewer per PR (a fresh agent with no authoring context, read-only, re-running the PR's measurements and verifying each open thread), post a comment disclosing that substitution, and resolve threads on that evidence. A red `claude-review` run, or any settled conclusion other than `success` or `skipped`, is not this case: it is criterion 6's warning-path state, which merges with a warning at once.
+**A green `claude-review` check is evidence the reviewer completed, not that it reviewed the right head.** The workflow's final-status step now turns the check red when the action exits with `is_error: true`, an empty execution log, or a missing result entry (the silent-success failure seen on four PRs in 2026-09-04), which is why criterion 6 keys on the check run for this bot. Before merging on the strength of a review, confirm the reviewer's sticky summary comment cites the PR **head sha** in its `Commit:` line (or that the reviewer resolved threads on that head). If the check is green but the summary still cites an older sha, the head was not reviewed: re-run the workflow once, and if it fails the same way, stand up a cold local reviewer per PR (a fresh agent with no authoring context, read-only, re-running the PR's measurements and verifying each open thread), post a comment disclosing that substitution, and resolve threads on that evidence. A red `claude-review` run, or any settled conclusion other than `success` or `skipped`, is not this case: it is criterion 6's warning-path state, which merges with a warning at once.
 
 **Any push after REVIEW_CLEAR re-opens the verify gate.** A lead conflict-resolution, a base-advance
 re-trigger, or a late fix all produce a new head, and bots re-review that new commit — a reviewer that
@@ -476,7 +512,7 @@ If the session crashes, background teammates live only as long as the session. T
 # 1. Check worktrees for uncommitted work
 git worktree list | grep "<tag>"
 
-# 2. Re-invoke the calling command (e.g. /tm <tag> or /issues <label>) — reconciliation against the source of truth + GitHub handles stale tracking entries automatically.
+# 2. Re-invoke the calling command (e.g. /issues <label>) — reconciliation against the source of truth + GitHub handles stale tracking entries automatically.
 ```
 
 Worktrees and `pr-tracking.json` survive crashes in `worktree/<tag>/`. If a background teammate pane genuinely lingers after the session exits, end it at the terminal level (`tmux ls` → `tmux kill-session`), not by deleting `~/.claude/` state.
@@ -490,7 +526,7 @@ Spawn → Setup worktree → Implement → Create PR → required checks green +
   → Lead: shut teammate down → Lead owns claude-review wait → smart-merge + cleanup
 ```
 
-Never reuse a teammate for a different task. Shutdown + spawn fresh.
+Never reuse a teammate for a different task. Shutdown + spawn fresh. The one exception is a standing area owner, which takes its area's units one PR at a time ([Flow control](references/flow-control.md) rule 3).
 
 ### Lead Authority
 
@@ -515,6 +551,8 @@ The lead operates as a **tech lead running a sprint** — not a task router.
 
 **Report judgment calls in status updates.**
 
+**Lead failure modes.** The lead is the serial part of the run, so its own mistakes stop the merge step. Act on a recorded decision rather than block a deadline step on a question; read the time with `date -u`; send a "merged" notice only after the merge returns MERGED; lift every hold when a freeze ends; and re-check each PR in the same feature chain as a just-merged PR, even when no hot file changed. Reasons and run 4 evidence: [Flow control](references/flow-control.md) rule 5.
+
 ## Completion + Retrospective
 
 1. Send `shutdown_request` to each remaining teammate **once**. Each approves with a structured `shutdown_response` (addressed to `team-lead`, echoing the `request_id`, `approve: true`), which terminates it. Treat that approval, or an already-exited teammate, as the completion signal - don't block waiting on one that has already gone.
@@ -525,22 +563,31 @@ The lead operates as a **tech lead running a sprint** — not a task router.
    - Criteria not met or partially met (flag for user)
    - Scope that was delivered beyond the original acceptance criteria (emergent work)
 5. Read the retro log (path from Marathon Configuration `$RETRO_LOG`, or skip if not configured)
-6. Run retrospective using the structured format below
+6. Compute the flow metrics, then run the retrospective using the structured format below. Save the GitHub responses as [Flow metrics](references/flow-metrics.md) describes, then run `python3 "${CLAUDE_SKILL_DIR}/scripts/flow_metrics.py" --tracking "$TRACK_FILE" --github <saved-dir> --previous <previous-run-json>` (drop `--previous` on a first run). Its markdown is the retrospective's Flow table. Run it once more with `--format json > flow-metrics.json` and keep that file beside the retro log (`$RETRO_LOG`'s directory, or the tracking directory when unset): it is the next run's `--previous`.
 7. Append this marathon to the retro log (Marathon History + update Template Changes validation)
 
 ### Retro Boundary
 
-The retrospective's self-rewrite scope **excludes** the floor artifacts. The retro may **propose** changes to any of them but must never self-apply one (`FLOOR.md` clause iii): a self-rewriting process with no outcome signal can optimize away its own verification, and that capability is already proven. Excluded (all paths relative to the repo root):
+The retrospective's self-rewrite scope **excludes** the floor artifacts and the gates they rely on. The retro may **propose** a change to any of them but must never self-apply one: a self-rewriting process with no outcome signal can optimize away its own verification, and that capability is already proven. Two groups, with different gates (all paths relative to the repo root):
 
-- `FLOOR.md`
-- the `<!-- floor:cold-verify-completion -->` markers in all four marked files (`skills/marathon/SKILL.md`, `skills/pr-review-merge/SKILL.md`, `skills/tm/SKILL.md`, `skills/issues/SKILL.md`) and the gate invocations alongside them
+**Floor core: needs the maintainer's out-of-band `floor-signoff` approval (`FLOOR.md` clause iii).**
+
+- `FLOOR.md`, including the floor tokens it declares
+- `scripts/floor_check.py`
+- `scripts/floor_anchor.py`
 - `.github/workflows/floor.yml`
+
+**Floor-enforced and canary-gated: never self-applied, but no sign-off.**
+
+- the `<!-- floor:cold-verify-completion -->` markers in all three marked files (`skills/marathon/SKILL.md`, `skills/pr-review-merge/SKILL.md`, `skills/issues/SKILL.md`) and the gate invocations alongside them, whose removal `floor enforcement` fails
 - `scripts/contract/`
 - `scripts/canaries/`
 - `tests/canaries/`
 - `tests/contract/`
 
-A retro proposal touching any of these is recorded for the maintainer's out-of-band sign-off, never enacted by the run itself.
+The gate code and canaries pass `canary suite (semantic layer)` instead of the sign-off (clause iii names them as canary-gated).
+
+A retro proposal touching any of these is recorded for the maintainer, never enacted by the run itself. A floor-core proposal waits for the `floor-signoff` deployment review; the rest go through an ordinary pull request and its gates.
 
 ```
 ## Marathon Complete: <tag>
@@ -586,6 +633,9 @@ For each that was exercised: did it help, hurt, or not apply? Mark validated.>
 - Teammates: <N> spawned (<N> sonnet, <N> opus), <N> needed intervention
 - Wall clock: ~<N> min spawn to final merge
 - Estimated waste: ~<N> min (CI waits, conflict resolution, stalled teammates)
+
+**Flow** (from `flow_metrics.py`: per-PR table, per-run metrics against the previous run, a per-wave table of DAG width and units after combining, the run's top combining hot files, largest wait)
+<paste the script's markdown output; name the cause of the largest wait>
 ```
 
 ## Gotchas

@@ -8,7 +8,7 @@ Work in any Claude Code session, and are also distributed as standalone ZIPs for
 
 | Skill | Base doc | Description |
 |-------|----------|-------------|
-| `/assess` | [`assess/SKILL.md`](./assess/SKILL.md) | Layered AI-readiness assessment (0-8 contract model) plus a complexity hotspot SVG and a doc-navigability graph SVG |
+| `/assess` | [`assess/SKILL.md`](./assess/SKILL.md) | AI-readiness assessment (autonomy Steps held by named gates, a scorecard by practice) plus a complexity hotspot SVG and a doc-navigability graph SVG |
 | `/huddle` | [`huddle/SKILL.md`](./huddle/SKILL.md) | Multi-perspective deliberation using Six Thinking Hats with Fibonacci team sizing |
 | `/deslop` | [`deslop/SKILL.md`](./deslop/SKILL.md) | Detect and remove the telltale signs of AI writing; ships a [`references/full-checklist.md`](./deslop/references/full-checklist.md) |
 | `/skill-forge` | [`skill-forge/SKILL.md`](./skill-forge/SKILL.md) | Harden a skill through judge-panel refinement rounds to a 3-tier promotion gate; refined through its own process |
@@ -20,8 +20,10 @@ Claude Code only; not in the standalone-ZIP build.
 
 | Skill | Base doc | Description |
 |-------|----------|-------------|
-| `/ghsync` | [`ghsync/SKILL.md`](./ghsync/SKILL.md) | Bulk-clone and fast-forward sync every GitHub repo you can access across an org |
-| `/ghreport` | [`ghreport/SKILL.md`](./ghreport/SKILL.md) | Read-only org repo state report - open PRs, default-branch CI, security alerts and branch protection per repo, reusing `/ghsync`'s repo discovery |
+| `/reposync` | [`reposync/SKILL.md`](./reposync/SKILL.md) | Bulk-clone and fast-forward sync every GitHub repo you can access across an org, or every GitLab project across your groups, skipping archived and empty ones; partial and shallow clones for analysis-only mirrors |
+| `/repostate` | [`repostate/SKILL.md`](./repostate/SKILL.md) | Read-only org repo state report - open PRs, default-branch CI, security alerts and branch protection per repo, reusing `/reposync`'s repo discovery, plus org or group settings (two-factor, push rules, default-branch protection, rulesets) |
+| `/fleet` | [`fleet/SKILL.md`](./fleet/SKILL.md) | Headless `/assess` signals across every repository under a `/reposync` root or in a list: one counts-only JSON line per repository, then one per group with maturity model levels and joined group settings, and per-team next-steps pages in Markdown, a leadership heat map SVG, a dated run history that `--compare` reads, and `--delete-after` to remove each clone once scanned; byte-identical on rerun, failures isolated as rows; optional model labels in a separate `labels.jsonl`; a `run.json` stamp per run. Bundled scripts: `fleet.py` (the run), `fleet_compare.py` (compare two runs without rescanning), `fleet_next_steps.py` (team pages), `heatmap.py` (the heat map, from `groups.jsonl`, no rescan), `fleet_labels.py` (the labels step), `fleet_include_list.py` (a reposync `--from-list` file of the reachable CI include projects a run could not read) and `fleet_targets_import.py` (page-written Step targets back into a targets file) |
+| `/doc-contradictions` | [`doc-contradictions/SKILL.md`](./doc-contradictions/SKILL.md) | Find documents that contradict each other or the code they describe; one read-only Haiku comparer per doc cluster, a Markdown report citing both sides as `path:line`. Ships [evals](../evals/doc-contradictions/README.md) |
 
 ## User-invoked
 
@@ -38,13 +40,13 @@ Workflow (personal setup, opt-in - see [Adapting for your workflow](../README.md
 
 | Skill | Base doc | Description |
 |-------|----------|-------------|
-| `/tm` | [`tm/SKILL.md`](./tm/SKILL.md) | Task Master orchestration - starts, reviews, or cleans up tasks based on current state |
 | `/issues` | [`issues/SKILL.md`](./issues/SKILL.md) | GitHub-issue marathon - triage open issues, then run agent-ready ones to merge with Agent Teams |
+| `/refine` | [`refine/SKILL.md`](./refine/SKILL.md) | Backlog refinement on demand - the refiner workflows' checks and guarded writes from the command line, read-only until you confirm each write. Bundled: `scripts/refine.py` (the verdict), `scripts/refine_apply.py` and the write scripts, `scripts/refine_project.py` (the project sync) and the workflow prompts under `commands/` |
 | `/fix-pr` | [`fix-pr/SKILL.md`](./fix-pr/SKILL.md) | Autonomous PR fixing loop - iterates on CI failures and review comments until green |
 | `/fix-develop` | [`fix-develop/SKILL.md`](./fix-develop/SKILL.md) | Autonomous fix loop for failing CI on the repo's default branch |
-| `/tm-marathon-config-example` | [`tm-marathon-config-example/SKILL.md`](./tm-marathon-config-example/SKILL.md) | Reference configuration block to drop into a project's `CLAUDE.md` for marathon-mode `/tm` and `/issues` |
+| `/marathon-config-example` | [`marathon-config-example/SKILL.md`](./marathon-config-example/SKILL.md) | Reference configuration block to drop into a project's `CLAUDE.md` for marathon-mode `/issues` |
 
-`/tm`, `/issues`, `/fix-pr`, and `/fix-develop` share the [`marathon`](./marathon/SKILL.md) and [`pr-review-merge`](./pr-review-merge/SKILL.md) library skills as their single source of truth. Each workflow supplies a thin work-source adapter; the library skills own the execution.
+`/issues` runs its queue through the [`marathon`](./marathon/SKILL.md) library skill; `/issues`, `/fix-pr`, and `/fix-develop` share the [`pr-review-merge`](./pr-review-merge/SKILL.md) library skill as their single source of truth. A workflow says where its work comes from; the library skills own the execution.
 
 ## Assessment helpers
 
@@ -53,11 +55,11 @@ Workflow (personal setup, opt-in - see [Adapting for your workflow](../README.md
 | Skill | Base doc | Description |
 |-------|----------|-------------|
 | `assess-findings` | [`assess-findings/SKILL.md`](./assess-findings/SKILL.md) | Renders the report from the deterministic `run-context.json` and the layer scorecard |
-| `assess-pr` | [`assess-pr/SKILL.md`](./assess-pr/SKILL.md) | The end-of-run offers - open a PR, track the Top 3 Actions, freeze a CI gate |
+| `assess-followup` | [`assess-followup/SKILL.md`](./assess-followup/SKILL.md) | The end-of-run offers - open a PR, track the Top 3 Actions, freeze a CI gate |
 
 ## Team-orchestration library skills
 
-Invoked by the workflow skills ([`/tm`](./tm/SKILL.md), [`/issues`](./issues/SKILL.md), [`/fix-pr`](./fix-pr/SKILL.md), [`/fix-develop`](./fix-develop/SKILL.md)), never standalone. Excluded from the standalone-ZIP build.
+Invoked by the workflow skills ([`/issues`](./issues/SKILL.md), [`/fix-pr`](./fix-pr/SKILL.md), [`/fix-develop`](./fix-develop/SKILL.md)), never standalone. Excluded from the standalone-ZIP build.
 
 | Skill | Base doc | Description |
 |-------|----------|-------------|
@@ -71,12 +73,12 @@ Marathon certifies *process* (tasks closed, CI green, PRs merged); none of that 
 
 ### When a contract is required
 
-Every marathon run started by [`/tm`](./tm/SKILL.md) or [`/issues`](./issues/SKILL.md), source-agnostic. There are exactly **two doors** and no third:
+Every marathon run, started by [`/issues`](./issues/SKILL.md) or any other caller: the rule is source-agnostic. There are exactly **two doors** and no third:
 
 - **Frozen contract** - a contract authored, kill-tested, and frozen before decomposition. The only path that can certify `PASS`.
 - **Operator-signed skip** - `operator_signoff` recorded before the run starts. Loud, human-authorized, and permanently capped at `UNVERIFIED`; it can never green. Skip is an amendment door too, so it is capped, not free.
 
-`scripts/contract/start_gate.py <run-id>` fails closed (non-zero) unless one of the two exists; each workflow skill invokes it before decomposing. The run identifier is a Task Master tag for `/tm`, an issue-queue slug for `/issues`.
+`scripts/contract/start_gate.py <run-id>` fails closed (non-zero) unless one of the two exists; the calling workflow skill invokes it before decomposing. The run identifier is an issue-queue slug for `/issues`.
 
 ### Authoring a contract
 
@@ -102,11 +104,11 @@ Run-complete is redefined and gated in code. A fresh non-implementing agent exec
 
 ### Relationship to marathon and pr-review-merge
 
-The executable spine is `start_gate.py` -> chokepoint -> `validate_completion.py` -> `complete_gate.py`, each fail-closed. `marathon` invokes the start gate before decomposition and the chokepoint + complete gate at run-complete; `pr-review-merge` carries only a note that a green, merged PR is a process signal that never substitutes for these gates. All four marked files - [`marathon/SKILL.md`](./marathon/SKILL.md), [`pr-review-merge/SKILL.md`](./pr-review-merge/SKILL.md), [`tm/SKILL.md`](./tm/SKILL.md), [`issues/SKILL.md`](./issues/SKILL.md) - carry the literal `floor:cold-verify-completion` marker plus the gate invocation strings; `.github/workflows/floor.yml` (a required check) fails any PR that removes a marker or invocation from a file that previously carried it. The **retro boundary** excludes `FLOOR.md`, the markers, `floor.yml`, `scripts/contract/`, `scripts/canaries/`, and `tests/canaries/` from self-rewrite - the retro may propose changes to them, never self-apply.
+The executable spine is `start_gate.py` -> chokepoint -> `validate_completion.py` -> `complete_gate.py`, each fail-closed. `marathon` invokes the start gate before decomposition and the chokepoint + complete gate at run-complete; `pr-review-merge` carries only a note that a green, merged PR is a process signal that never substitutes for these gates. All three marked files - [`marathon/SKILL.md`](./marathon/SKILL.md), [`pr-review-merge/SKILL.md`](./pr-review-merge/SKILL.md), [`issues/SKILL.md`](./issues/SKILL.md) - carry the literal `floor:cold-verify-completion` marker plus the gate invocation strings; `.github/workflows/floor.yml` (a required check) fails any PR that removes a marker or invocation from a file that previously carried it. The **retro boundary** excludes `FLOOR.md`, the markers, `floor.yml`, `scripts/contract/`, `scripts/canaries/`, and `tests/canaries/` from self-rewrite - the retro may propose changes to them, never self-apply.
 
 ### Honest narrowness
 
-For the interactive/visual class that motivated this - the class where the machine tiers are thinnest - the machine checks are a backstop, not the load-bearing test. **Tier-3 human launch is.** The machinery's value there is that the launch becomes *required, recorded, and un-removable* rather than informal and skippable; the elaborate canary/blind/chokepoint apparatus carries the full load only for the CLI/report/refactor classes. Canary green is likewise necessary, never sufficient.
+For the interactive/visual class that motivated this - the class where the machine tiers are thinnest - the machine checks are a backstop, not the essential test. **Tier-3 human launch is.** The machinery's value there is that the launch becomes *required, recorded, and un-removable* rather than informal and skippable; the elaborate canary/blind/chokepoint apparatus carries the full load only for the CLI/report/refactor classes. Canary green is likewise necessary, never sufficient.
 
 ### Artifact paths
 

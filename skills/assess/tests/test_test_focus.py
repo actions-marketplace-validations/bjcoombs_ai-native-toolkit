@@ -1,4 +1,4 @@
-"""Contract tests for ``lib/test_focus.compute_test_focus``.
+"""Contract tests for ``lib/testing/test_focus.compute_test_focus``.
 
 Cover each signal classification, the risk-band assignment by hotspot position,
 the ranking order, the ``covered_clean`` filter, the honest no-coverage degrade
@@ -15,7 +15,11 @@ from pathlib import Path
 # scripts/ on the path so ``lib`` imports resolve the same way the orchestrator does.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from lib.test_focus import compute_test_focus, mutation_scope  # noqa: E402
+from lib.testing.test_focus import (
+    MUTABLE_SUFFIXES,
+    compute_test_focus,
+    mutation_scope,
+)
 
 
 def _hot(*paths: str) -> list[dict]:
@@ -251,6 +255,21 @@ def test_unsupported_test_signal_when_no_coverage_and_no_sibling(tmp_path: Path)
     assert entry["suggested_action"] == "measure_coverage"
 
 
+def test_skill_script_tested_from_top_level_tests_reads_test_file_present(tmp_path: Path) -> None:
+    """#1233: a skill's script tested only from the top-level tests/ reads as
+    having a test file, as the skill-script-tests check's tested_elsewhere does."""
+    _touch(tmp_path, "skills/reposync/SKILL.md")
+    _touch(tmp_path, "skills/reposync/scripts/reposync.sh")
+    _touch(tmp_path, "skills/reposync/scripts/untested.sh")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_reposync_clone.py").write_text(
+        'SCRIPT = ROOT / "skills" / "reposync" / "scripts" / "reposync.sh"\n', encoding="utf-8")
+    hot = ["skills/reposync/scripts/reposync.sh", "skills/reposync/scripts/untested.sh"]
+    block = compute_test_focus(hot, None, None, repo_root=tmp_path)
+    assert _entry(block, hot[0])["test_signal"] == "sibling_test_only"
+    assert _entry(block, hot[1])["test_signal"] == "unsupported"
+
+
 def test_unsupported_test_signal_ranks_within_band(tmp_path: Path) -> None:
     """unsupported has its own severity rank: less tested ranks higher, so a file
     with no test found anywhere outranks a sibling-tested one in the same band,
@@ -279,14 +298,14 @@ def test_sibling_test_fallback_parallel_tests_tree(tmp_path: Path) -> None:
     (skills/assess/tests/test_<stem>.py for skills/assess/scripts/lib/<stem>.py),
     a root tests/ tree mirroring the source path, a mirror that drops a src/
     root, an adjacent test/ directory, and a Go-style root test/ tree."""
-    for rel in ("skills/assess/scripts/lib/doc_graph.py",
+    for rel in ("skills/assess/scripts/lib/docs/doc_graph.py",
                 "skills/assess/tests/test_doc_graph.py",
                 "src/pkg/mod.py", "tests/src/pkg/test_mod.py",
                 "src/app/view.ts", "tests/app/view.spec.ts",
                 "lib/util.js", "lib/test/util.test.js",
                 "cmd/run.go", "test/run_test.go"):
         _touch(tmp_path, rel)
-    hot = ["skills/assess/scripts/lib/doc_graph.py", "src/pkg/mod.py",
+    hot = ["skills/assess/scripts/lib/docs/doc_graph.py", "src/pkg/mod.py",
            "src/app/view.ts", "lib/util.js", "cmd/run.go"]
     block = compute_test_focus(hot, None, None, repo_root=tmp_path)
     by_path = {e["path"]: e["test_signal"] for e in block["entries"]}
@@ -295,11 +314,11 @@ def test_sibling_test_fallback_parallel_tests_tree(tmp_path: Path) -> None:
 
 def test_sibling_test_fallback_parallel_tree_needs_matching_name(tmp_path: Path) -> None:
     """A tests/ tree with only unrelated test files does not credit a source."""
-    _touch(tmp_path, "skills/assess/scripts/lib/doc_graph.py")
+    _touch(tmp_path, "skills/assess/scripts/lib/docs/doc_graph.py")
     _touch(tmp_path, "skills/assess/tests/test_other.py")
     _touch(tmp_path, "tests/doc_graph.py")
     block = compute_test_focus(
-        ["skills/assess/scripts/lib/doc_graph.py"], None, None, repo_root=tmp_path,
+        ["skills/assess/scripts/lib/docs/doc_graph.py"], None, None, repo_root=tmp_path,
     )
     assert block["entries"][0]["test_signal"] == "unsupported"
 
@@ -313,17 +332,17 @@ def test_no_repo_root_keeps_unknown_no_coverage() -> None:
 def test_sibling_test_fallback_hyphenated_stem_and_test_files(tmp_path: Path) -> None:
     """A hyphenated script matches its underscore test name (this repo's
     complexity-treemap.py -> tests/test_complexity_treemap.py), and a hot file
-    that is itself a test is test evidence, never 'no test found'."""
+    that is itself a test gives no row (#1782)."""
     for rel in ("skills/assess/scripts/complexity-treemap.py",
-                "skills/assess/tests/test_complexity_treemap.py",
-                "src/a.test.ts", "web/__tests__/b.js"):
+                "skills/assess/tests/test_complexity_treemap.py", "web/__tests__/b.js"):
         _touch(tmp_path, rel)
+    _write(tmp_path, "src/a.test.ts", "it('a', () => {})\n")
     hot = ["skills/assess/scripts/complexity-treemap.py",
            "skills/assess/tests/test_complexity_treemap.py",
            "src/a.test.ts", "web/__tests__/b.js"]
     block = compute_test_focus(hot, None, None, repo_root=tmp_path)
     by_path = {e["path"]: e["test_signal"] for e in block["entries"]}
-    assert by_path == {path: "sibling_test_only" for path in hot}
+    assert by_path == {hot[0]: "sibling_test_only"}
 
 
 def test_flat_tests_tree_does_not_credit_every_same_named_file(tmp_path: Path) -> None:
@@ -331,16 +350,16 @@ def test_flat_tests_tree_does_not_credit_every_same_named_file(tmp_path: Path) -
     src/a/mod.py or src/b/mod.py, so a bare-name match cannot credit both; this
     repo's own flat skills/assess/tests layout is still credited alongside."""
     for rel in ("src/a/mod.py", "src/b/mod.py", "tests/test_mod.py",
-                "skills/assess/scripts/lib/doc_graph.py",
+                "skills/assess/scripts/lib/docs/doc_graph.py",
                 "skills/assess/tests/test_doc_graph.py"):
         _touch(tmp_path, rel)
-    hot = ["src/a/mod.py", "src/b/mod.py", "skills/assess/scripts/lib/doc_graph.py"]
+    hot = ["src/a/mod.py", "src/b/mod.py", "skills/assess/scripts/lib/docs/doc_graph.py"]
     block = compute_test_focus(hot, None, None, repo_root=tmp_path)
     by_path = {e["path"]: e["test_signal"] for e in block["entries"]}
     credited = [p for p in ("src/a/mod.py", "src/b/mod.py")
                 if by_path[p] == "sibling_test_only"]
     assert len(credited) <= 1
-    assert by_path["skills/assess/scripts/lib/doc_graph.py"] == "sibling_test_only"
+    assert by_path["skills/assess/scripts/lib/docs/doc_graph.py"] == "sibling_test_only"
 
 
 def test_flat_tests_tree_bounded_to_package_depth(tmp_path: Path) -> None:
@@ -367,7 +386,7 @@ def test_flat_tests_tree_bounded_to_package_depth(tmp_path: Path) -> None:
 def test_sibling_test_fallback_jvm_ruby_and_dotnet_spellings(tmp_path: Path) -> None:
     """The focus signal reads the shared convention list, so JUnit / XCTest /
     RSpec spellings credit a file, a Ruby spec/ mirror tree credits it, and a hot
-    file that is itself a ``_spec`` / ``Test`` file is test evidence."""
+    file that is itself a ``_spec`` / ``Test`` file gives no row (#1782)."""
     for rel in ("src/Foo.java", "src/FooTest.java",
                 "src/Bar.cs", "src/BarTests.cs",
                 "lib/baz.rb", "lib/baz_spec.rb",
@@ -378,7 +397,7 @@ def test_sibling_test_fallback_jvm_ruby_and_dotnet_spellings(tmp_path: Path) -> 
            "lib/quux_spec.rb", "src/CorgeTest.kt"]
     block = compute_test_focus(hot, None, None, repo_root=tmp_path)
     by_path = {e["path"]: e["test_signal"] for e in block["entries"]}
-    assert by_path == {path: "sibling_test_only" for path in hot}
+    assert by_path == {path: "sibling_test_only" for path in hot[:4]}
 
 
 def test_sibling_test_fallback_with_partial_coverage_report(tmp_path: Path) -> None:
@@ -427,32 +446,176 @@ def test_mutation_scope_keeps_only_entries_with_test_evidence(tmp_path: Path) ->
     assert mutation_scope({"entries": "bad"}) == []
 
 
-def test_mutation_scope_excludes_hot_file_that_is_itself_a_test(tmp_path: Path) -> None:
-    """A hot test file counts as its own test (sibling_test_only, never
-    unsupported) and keeps its table row, but nothing tests it, so mutating it
-    measures nothing: it never enters the mutation scope."""
-    for rel in ("src/a.py", "src/test_a.py", "web/b.ts", "web/b.test.ts",
-                "web/__tests__/c.ts"):
+def test_mutation_scope_never_holds_a_hot_test_file(tmp_path: Path) -> None:
+    """Nothing tests a test file, so mutating it measures nothing: a hot test
+    file gives no row (#1782) and so never enters the mutation scope, while a
+    library module named like a test that defines none is source and does."""
+    for rel in ("src/a.py", "web/b.ts", "web/__tests__/c.ts"):
         _touch(tmp_path, rel)
-    hot = ["src/test_a.py", "web/b.test.ts", "web/__tests__/c.ts", "src/a.py", "web/b.ts"]
+    _write(tmp_path, "src/test_a.py", "def test_a():\n    pass\n")
+    _write(tmp_path, "web/b.test.ts", "it('b', () => {})\n")
+    _write(tmp_path, "lib/test_focus.py", "def rank():\n    pass\n")
+    _write(tmp_path, "tests/test_test_focus.py", "def test_rank():\n    pass\n")
+    hot = ["src/test_a.py", "web/b.test.ts", "web/__tests__/c.ts", "src/a.py", "web/b.ts",
+           "lib/test_focus.py"]
     block = compute_test_focus(hot, None, None, repo_root=tmp_path)
     by_path = {e["path"]: e["test_signal"] for e in block["entries"]}
-    assert by_path == {path: "sibling_test_only" for path in hot}
-    assert mutation_scope(block) == ["src/a.py", "web/b.ts"]
-    hollow = {"entries": [
-        {"path": "tests/test_x.py", "test_signal": "covered_but_hollow"},
-        {"path": "x.py", "test_signal": "covered_but_hollow"},
-    ]}
-    assert mutation_scope(hollow) == ["x.py"]
+    assert by_path == {path: "sibling_test_only" for path in hot[3:]}
+    assert mutation_scope(block) == ["src/a.py", "web/b.ts", "lib/test_focus.py"]
 
 
-def test_skill_md_mutation_scope_jq_mirrors_test_path_rule() -> None:
-    """SKILL.md Step 2d re-derives the mutation scope in jq; its test-file regex
-    must stay the same pattern as ``sibling_tests.IS_TEST_RE`` so the offer and
-    the core never disagree about which hot files are tests."""
-    from lib.sibling_tests import IS_TEST_RE
-
-    skill = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text()
+def test_skill_md_mutation_scope_jq_matches_the_core() -> None:
+    """SKILL.md Step 2d re-derives the mutation scope in jq: the signals with
+    test evidence and the mutable suffixes, and no test-file filter, because the
+    block carries no test file (#1782)."""
+    skill = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
     focus_line = next(line for line in skill.splitlines() if line.startswith("FOCUS_FILES="))
-    assert IS_TEST_RE.pattern.replace("\\", "\\\\") in focus_line
-    assert '"__tests__"' in focus_line
+    assert '.test_signal == "covered_but_hollow" or .test_signal == "sibling_test_only"' in focus_line
+    assert "__tests__" not in focus_line
+    alternation = "py|tsx?|jsx?|go|rs"
+    assert f'select(test("\\\\.({alternation})$"))' in focus_line
+    expanded = {f".{s}" for alt in alternation.split("|")
+                for s in ([alt[:-1], alt[:-2]] if alt.endswith("?") else [alt])}
+    assert expanded == set(MUTABLE_SUFFIXES)
+
+
+def test_mutable_suffixes_match_the_mutation_tool_table() -> None:
+    from lib.test_pressure.mutation import _MUTATION_TOOLS
+
+    assert MUTABLE_SUFFIXES == frozenset().union(*(t["exts"] for t in _MUTATION_TOOLS))
+
+
+def test_mutation_scope_skips_credited_files_no_tool_can_mutate(tmp_path: Path) -> None:
+    """Issue #593 review: a hot ``.sh`` credited by its bats suite ranks above
+    Python files but must not take one of the capped mutation slots."""
+    for rel in ("scripts/run.sh", "tests/run.bats", "pkg/a.py", "pkg/test_a.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n", encoding="utf-8")
+    block = compute_test_focus(["scripts/run.sh", "pkg/a.py"], None, None,
+                               repo_root=tmp_path)
+    signals = {e["path"]: e["test_signal"] for e in block["entries"]}
+    assert signals == {"scripts/run.sh": "sibling_test_only",
+                       "pkg/a.py": "sibling_test_only"}
+    assert mutation_scope(block) == ["pkg/a.py"]
+
+
+# ── a hot test file gives no row (#1782) ──────────────────────────────────────
+
+def _write(root: Path, rel: str, text: str) -> None:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+def test_hot_test_file_gives_no_row_and_source_rows_are_unchanged(tmp_path: Path) -> None:
+    """#1782: a hot file that is itself a test is not a focus target - "test file
+    present, coverage unmeasured: measure coverage" cannot be acted on for a test.
+    The source rows keep the signal and risk band their hotspot position gives,
+    as if the test file were not there. A library module named like a test that
+    defines none (``pkg/testing/test_focus.py``) is source by
+    ``skill_script_tests.counts_as_test`` and keeps its row."""
+    _write(tmp_path, "src/core.py", "def run():\n    return 1\n")
+    _write(tmp_path, "tests/test_core.py", "def test_run():\n    assert True\n")
+    _write(tmp_path, "src/helper.py", "x = 1\n")
+    _write(tmp_path, "web/view.test.ts", "it('renders', () => {})\n")
+    _write(tmp_path, "pkg/testing/test_focus.py", '"""Ranks test work."""\ndef rank():\n    pass\n')
+    _write(tmp_path, "tests/conftest_helpers.py", "x = 1\n")
+    hot = ["tests/test_core.py", "src/core.py", "web/view.test.ts", "src/helper.py",
+           "pkg/testing/test_focus.py", "tests/conftest_helpers.py"]
+    block = compute_test_focus(hot, None, None, repo_root=tmp_path)
+    got = {e["path"]: (e["risk_band"], e["test_signal"]) for e in block["entries"]}
+    assert got == {
+        "src/core.py": ("high", "sibling_test_only"),
+        "src/helper.py": ("medium", "unsupported"),
+        # Source, and never its own test: nothing else tests it here.
+        "pkg/testing/test_focus.py": ("medium", "unsupported"),
+    }
+    assert block["total_focus_targets"] == 3
+    # Source rows are the rows the same hotspot list gives with the tests left in place.
+    sources = [p for p in hot if p in got]
+    alone = compute_test_focus([{"path": p} if p in sources else {} for p in hot],
+                               None, None, repo_root=tmp_path)
+    assert alone["entries"] == block["entries"]
+
+
+def test_hot_test_file_gives_no_row_under_a_coverage_report(tmp_path: Path) -> None:
+    """With a report, a hot test file the report omits or records at 0 is not a
+    no_covering_test row either: nothing tests a test file."""
+    _write(tmp_path, "src/core.py", "def run():\n    return 1\n")
+    _write(tmp_path, "tests/test_core.py", "def test_run():\n    assert True\n")
+    block = compute_test_focus(["tests/test_core.py", "src/core.py"],
+                               _coverage({"src/core.py": 0.0}), _empty_heuristics(),
+                               repo_root=tmp_path)
+    assert [e["path"] for e in block["entries"]] == ["src/core.py"]
+
+
+def test_hot_test_file_gives_no_row_without_repo_root() -> None:
+    """Without ``repo_root`` there is no file to read, so the name decides, as
+    ``counts_as_test`` does for an unreadable file; no file I/O is done."""
+    block = compute_test_focus(["tests/test_core.py", "src/core.py", "src/a.test.ts"],
+                               None, None)
+    assert [(e["path"], e["risk_band"]) for e in block["entries"]] == [("src/core.py", "high")]
+
+
+def test_test_named_helper_that_defines_no_test_is_not_its_own_test(tmp_path: Path) -> None:
+    """#1782 review: a helper named like a test that defines none is source, so it
+    is not credited as its own test file: it reads ``unsupported`` and stays out
+    of the mutation scope (mutating it would give all survivors). A real test of
+    it still credits it."""
+    _write(tmp_path, "src/test_utils.py", "def helper():\n    return 1\n")
+    _write(tmp_path, "lib/test_focus.py", "def rank():\n    pass\n")
+    _write(tmp_path, "lib/test_test_focus.py", "def test_rank():\n    pass\n")
+    block = compute_test_focus(["src/test_utils.py", "lib/test_focus.py"], None, None,
+                               repo_root=tmp_path)
+    by_path = {e["path"]: e["test_signal"] for e in block["entries"]}
+    assert by_path == {"src/test_utils.py": "unsupported",
+                       "lib/test_focus.py": "sibling_test_only"}
+    assert mutation_scope(block) == ["lib/test_focus.py"]
+
+
+def test_go_test_file_with_no_test_function_gives_no_row(tmp_path: Path) -> None:
+    """#1782 review: Go builds a ``*_test.go`` file only for tests, so an
+    ``export_test.go`` that defines no ``Test`` function is still a test file."""
+    _write(tmp_path, "pkg/export_test.go", "package pkg\n\nvar Exported = internal\n")
+    _write(tmp_path, "pkg/core.go", "package pkg\n")
+    block = compute_test_focus(["pkg/export_test.go", "pkg/core.go"], None, None,
+                               repo_root=tmp_path)
+    assert [e["path"] for e in block["entries"]] == ["pkg/core.go"]
+
+
+def test_test_named_module_under_a_data_folder_keeps_its_row(tmp_path: Path) -> None:
+    """#1782 review: the skill-script-tests check reads a file under a test-data
+    folder (``data/``, ``fixtures/``) as data, not a test, so a hot
+    ``ml/data/test_split.py`` that defines no test is source and keeps its row."""
+    _write(tmp_path, "ml/data/test_split.py", "def split(x):\n    return x\n")
+    block = compute_test_focus(["ml/data/test_split.py"], None, None, repo_root=tmp_path)
+    assert [(e["path"], e["test_signal"]) for e in block["entries"]] == [
+        ("ml/data/test_split.py", "unsupported")]
+
+
+def test_real_test_in_a_data_package_gives_no_row(tmp_path: Path) -> None:
+    """#1782 review: ``data`` is also a package name, so a test there that defines
+    a test (or any ``*_test.go``) is still a test file and gives no row."""
+    _write(tmp_path, "internal/data/repo_test.go", "package data\n\nfunc TestRepo(t *testing.T) {}\n")
+    _write(tmp_path, "app/data/test_loader.py", "def test_load():\n    pass\n")
+    _write(tmp_path, "app/data/loader.py", "def load():\n    pass\n")
+    block = compute_test_focus(["internal/data/repo_test.go", "app/data/test_loader.py",
+                                "app/data/loader.py"], None, None, repo_root=tmp_path)
+    assert [e["path"] for e in block["entries"]] == ["app/data/loader.py"]
+
+
+def test_test_shaped_helper_is_source_in_every_language(tmp_path: Path) -> None:
+    """#1782 review: a name ``is_test_path`` reads as a test but the skill-script-
+    tests check does not know is decided by the body where a pattern covers the
+    suffix, so a helper keeps its row in TypeScript as it does in Python; a name
+    with no body pattern (``FooTest.java``) stays a test by name."""
+    _write(tmp_path, "src/test_utils.ts", "export const x = 1\n")
+    _write(tmp_path, "src/foo_spec.ts", "export const y = 2\n")
+    _write(tmp_path, "src/ABTest.py", "def pick():\n    pass\n")
+    _write(tmp_path, "src/bar_spec.ts", "describe('bar', () => {})\n")
+    _write(tmp_path, "src/FooTest.java", "class FooTest {}\n")
+    hot = ["src/test_utils.ts", "src/foo_spec.ts", "src/ABTest.py", "src/bar_spec.ts",
+           "src/FooTest.java"]
+    block = compute_test_focus(hot, None, None, repo_root=tmp_path)
+    assert sorted(e["path"] for e in block["entries"]) == [
+        "src/ABTest.py", "src/foo_spec.ts", "src/test_utils.ts"]

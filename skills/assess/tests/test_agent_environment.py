@@ -1,9 +1,9 @@
-"""Tests for lib/agent_environment.py: the agent working-environment block (#514).
+"""Tests for lib/agents/agent_environment.py: the agent working-environment block (#514).
 
 Fixture repositories are built in tmp_path and committed, because the scan reads
 the files at HEAD. GitHub is faked with a `gh` shell script first on PATH (the
 pattern in test_gate_cost.py), so the real subprocess path through
-lib/gh_cli.py runs.
+lib/hosting/gh_cli.py runs.
 """
 from __future__ import annotations
 
@@ -16,16 +16,20 @@ from pathlib import Path
 
 import pytest
 
+from assess_test_support import skip_without_posix_shell
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from lib.agent_environment import (  # noqa: E402
+from lib.agents.agent_environment import (
     COPILOT_PATH,
     check_copilot_setup,
     ci_duration,
-    is_check_command,
     scan_agent_environment,
 )
-from lib.scan_registry import SCANS  # noqa: E402
+import lib.hosting.gh_cli as gh_cli
+from lib.counts_only.content_free import counts_only_scans
+from lib.named_check import is_named_check
+from lib.run.scan_registry import SCANS
 
 CI = "name: Tests\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n"
 COPILOT_OK = """name: Copilot Setup Steps
@@ -56,12 +60,12 @@ def _repo(tmp_path: Path, files: dict[str, str], *, untracked: dict[str, str] | 
     _git(root, "init", "-q", "-b", "main")
     for rel, body in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(body)
+        (root / rel).write_text(body, encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
     for rel, body in (untracked or {}).items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(body)
+        (root / rel).write_text(body, encoding="utf-8")
     return root
 
 
@@ -246,7 +250,7 @@ def test_untracked_settings_is_not_setup(tmp_path: Path) -> None:
     ("yarn", False), ("npm check", False), ("pnpm build", False),
 ])
 def test_is_check_command(text: str, expected: bool) -> None:
-    assert is_check_command(text) is expected
+    assert is_named_check(text) is expected
 
 
 def test_unresolved_named_check_keeps_the_cap(tmp_path: Path) -> None:
@@ -259,6 +263,16 @@ def test_unresolved_named_check_keeps_the_cap(tmp_path: Path) -> None:
     assert [u["command"] for u in block["check"]["unresolved"]] == ["make test"]
     assert block["layer5_cap"]["unmet"] == ["check_named"]
     assert "(1 named, none resolved)" in block["layer5_cap"]["reason"]
+
+
+def test_a_named_target_that_runs_nothing_is_no_check(tmp_path: Path) -> None:
+    """``make test`` whose recipe is ``true`` is neither named nor an entry point (#922)."""
+    root = _repo(tmp_path, {"CLAUDE.md": "Run `make test` before pushing.\n",
+                            "Makefile": "test:\n\ttrue\ncheck:\n\truff check .\n"})
+    check = _scan(root, ("CLAUDE.md",))["check"]
+    assert check["named_total"] == 0
+    assert check["unresolved"][0]["reason"] == "target `test` in a Makefile runs nothing"
+    assert check["entry_points"] == [{"command": "make check", "source": "Makefile"}]
 
 
 def test_entry_points_per_family(tmp_path: Path) -> None:
@@ -313,6 +327,20 @@ def test_pinning_rows(tmp_path: Path) -> None:
         "svc/pyproject.toml": (True, "svc/uv.lock"),
     }
     assert _scan(root)["pinning"]["all_locked"] is False
+    assert _scan(root)["pinning"]["manifests_total"] == len(rows)
+
+
+@pytest.mark.parametrize("files, total, unlocked", [
+    pytest.param({"CMakeLists.txt": "project(x)\n"}, 0, 0, id="CMAKE"),
+    pytest.param({"package.json": '{"dependencies": {"a": "1"}}', "package-lock.json": "{}"},
+                 1, 0, id="NODE-LOCKED"),
+    pytest.param({"package.json": '{"dependencies": {"a": "1"}}'}, 1, 1, id="NODE-UNLOCKED"),
+])
+def test_manifests_total_is_the_lockfile_denominator(
+        tmp_path: Path, files: dict[str, str], total: int, unlocked: int) -> None:
+    """#927 A: the count Layer 5 level 2 reads not measured on when it is 0."""
+    pinning = _scan(_repo(tmp_path, files))["pinning"]
+    assert (pinning["manifests_total"], pinning["unlocked_total"]) == (total, unlocked)
 
 
 def test_locked_bootstrap_satisfies_setup(tmp_path: Path) -> None:
@@ -330,9 +358,57 @@ def test_locked_bootstrap_satisfies_setup(tmp_path: Path) -> None:
 def test_no_manifest_means_nothing_to_install(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"Makefile": "test:\n\tx\n", "CLAUDE.md": "`make test`\n"})
     block = _scan(root, ("CLAUDE.md",))
-    assert block["pinning"] == {"manifests": [], "all_locked": None}
+    assert block["pinning"] == {"manifests": [], "all_locked": None, "unlocked_total": 0,
+                                "manifests_total": 0}
     assert block["layer5_cap"]["applies"] is False
     assert "no dependency manifest to install" in block["layer5_cap"]["reason"]
+
+
+def test_only_example_manifests_name_no_counted_manifest(tmp_path: Path) -> None:
+    """Issue #1755: a skipped example row is listed, so the reason says none is counted."""
+    root = _repo(tmp_path, {"Makefile": "test:\n\tx\n", "CLAUDE.md": "`make test`\n",
+                            "examples/demo/requirements.txt": "requests\n"})
+    block = _scan(root, ("CLAUDE.md",))
+    assert [r["note"] for r in block["pinning"]["manifests"]] == ["skipped_example"]
+    assert block["setup_ready"] is True and block["layer5_cap"]["applies"] is False
+    assert "no counted dependency manifest to install" in block["layer5_cap"]["reason"]
+
+
+@pytest.mark.parametrize("files, ready", [
+    pytest.param({".github/copilot-setup-steps.yml": COPILOT_OK, "Makefile": MAKEFILE,
+                  "package.json": json.dumps({"dependencies": {"left-pad": "1.3.0"}})},
+                 True, id="setup-present"),
+    pytest.param({"package.json": json.dumps({"dependencies": {"left-pad": "1.3.0"}}),
+                  "package-lock.json": "{}"}, True, id="all-locked"),
+    pytest.param({"package.json": json.dumps({"dependencies": {"left-pad": "1.3.0"}})},
+                 False, id="unlocked-no-setup"),
+])
+def test_setup_ready_is_the_setup_half_of_layer5_cap(
+        tmp_path: Path, files: dict[str, str], ready: bool) -> None:
+    """#786: ``setup_ready`` is the cap's ``setup_or_lockfile`` half, with no named check read."""
+    block = _scan(_repo(tmp_path, files))
+    assert block["setup_ready"] is ready
+    assert block["setup_ready"] is ("setup_or_lockfile" not in block["layer5_cap"]["unmet"])
+    assert "check_named" in block["layer5_cap"]["unmet"]
+    # Setup stands in for a lockfile in the cap, never in the lock count (#786).
+    assert block["pinning"]["unlocked_total"] == (0 if "package-lock.json" in files else 1)
+
+
+def test_counts_only_keeps_setup_ready(tmp_path: Path) -> None:
+    """``setup_ready`` and the lock count Layer 5 level 2 reads (``pinning.unlocked_total``) survive counts-only."""
+    block = _scan(_repo(tmp_path, {"package.json": json.dumps({"dependencies": {"x": "1"}})}))
+    kept = counts_only_scans({"agent_environment": block})["agent_environment"]
+    assert kept["setup_ready"] is False
+    assert kept["pinning"]["unlocked_total"] == 1
+
+
+def test_counts_only_keeps_manifests_total(tmp_path: Path) -> None:
+    """#927 A: the empty-denominator count survives into a fleet counts-only row."""
+    block = _scan(_repo(tmp_path, {"package.json": '{"dependencies": {"a": "1"}}',
+                                   "package-lock.json": "{}"}))
+    kept = counts_only_scans({"agent_environment": block})["agent_environment"]
+    assert kept["pinning"]["manifests_total"] == 1
+    assert kept["pinning"]["unlocked_total"] == 0
 
 
 # --- CI duration (fake gh) --------------------------------------------------------
@@ -352,17 +428,18 @@ exit 1
 
 @pytest.fixture
 def gh_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    skip_without_posix_shell()
     root = _repo(tmp_path, {"README.md": "x"})
     _git(root, "remote", "add", "origin", "https://github.com/acme/widget.git")
     bindir, ghdir = tmp_path / "bin", tmp_path / "gh"
     bindir.mkdir()
     ghdir.mkdir()
     gh = bindir / "gh"
-    gh.write_text(FAKE_GH)
+    gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
-    (ghdir / "log").write_text("")
-    (ghdir / "fail").write_text("gh: Not Found (HTTP 404)\n")
-    (ghdir / "repo.json").write_text(json.dumps({"defaultBranchRef": {"name": "main"}}))
+    (ghdir / "log").write_text("", encoding="utf-8")
+    (ghdir / "fail").write_text("gh: Not Found (HTTP 404)\n", encoding="utf-8")
+    (ghdir / "repo.json").write_text(json.dumps({"defaultBranchRef": {"name": "main"}}), encoding="utf-8")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_GH", str(ghdir))
     return root, ghdir
@@ -382,7 +459,7 @@ def test_ci_duration_medians_per_workflow(gh_world) -> None:
         _run("Lint", "bad", "2026-10-01T10:00:30Z"),
         _run("Lint", "2026-10-01T10:00:30Z", "2026-10-01T10:00:00Z"),  # negative: dropped
         "not a run",
-    ]))
+    ]), encoding="utf-8")
     block = ci_duration(root)
     assert block["available"] is True
     assert block["branch"] == "main" and block["runs_sampled"] == 4
@@ -391,7 +468,7 @@ def test_ci_duration_medians_per_workflow(gh_world) -> None:
         {"workflow": "Lint", "runs": 1, "median_seconds": 30},
     ]
     assert block["slowest_median_seconds"] == 240 and block["over_target"] is False
-    call = next(c for c in (ghdir / "log").read_text().splitlines() if c.startswith("run list"))
+    call = next(c for c in (ghdir / "log").read_text(encoding="utf-8").splitlines() if c.startswith("run list"))
     assert "--branch main" in call and "--status success" in call and "--event push" in call
     assert "--jq" not in call
 
@@ -399,7 +476,7 @@ def test_ci_duration_medians_per_workflow(gh_world) -> None:
 def test_ci_duration_over_target(gh_world) -> None:
     root, ghdir = gh_world
     (ghdir / "runs.json").write_text(json.dumps([
-        _run("Tests", "2026-10-01T10:00:00Z", "2026-10-01T10:15:00Z")]))
+        _run("Tests", "2026-10-01T10:00:00Z", "2026-10-01T10:15:00Z")]), encoding="utf-8")
     assert ci_duration(root)["over_target"] is True
 
 
@@ -412,11 +489,11 @@ def test_ci_duration_over_target(gh_world) -> None:
 def test_ci_duration_degrades(gh_world, setup: str, prefix: str) -> None:
     root, ghdir = gh_world
     if setup == "noauth":
-        (ghdir / "noauth").write_text("")
+        (ghdir / "noauth").write_text("", encoding="utf-8")
     elif setup == "no_runs":
-        (ghdir / "runs.json").write_text("[]")
+        (ghdir / "runs.json").write_text("[]", encoding="utf-8")
     elif setup == "bad_branch":
-        (ghdir / "repo.json").write_text(json.dumps({"defaultBranchRef": None}))
+        (ghdir / "repo.json").write_text(json.dumps({"defaultBranchRef": None}), encoding="utf-8")
     block = ci_duration(root)
     assert block["available"] is False
     assert block["reason"].startswith(prefix)
@@ -426,11 +503,10 @@ def test_ci_duration_without_gh_or_remote(tmp_path: Path, monkeypatch: pytest.Mo
     root = _repo(tmp_path, {"README.md": "x"})
     assert ci_duration(root)["reason"].startswith("no_remote")
     _git(root, "remote", "add", "origin", "git@github.com:acme/widget.git")
-    git_dir = tmp_path / "only-git"
-    git_dir.mkdir()
-    real_git = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
-    (git_dir / "git").symlink_to(real_git)
-    monkeypatch.setenv("PATH", str(git_dir))
+
+    def no_gh(cmd: list[str], *args: object) -> None:
+        raise FileNotFoundError(cmd[0])  # what subprocess raises when gh is not on PATH
+    monkeypatch.setattr(gh_cli, "run_cli", no_gh)
     assert ci_duration(root)["reason"].startswith("gh_not_installed")
 
 
@@ -443,7 +519,7 @@ def test_probe_off_is_recorded_as_not_probed(tmp_path: Path) -> None:
 def test_scan_probes_ci_by_default(gh_world) -> None:
     root, ghdir = gh_world
     (ghdir / "runs.json").write_text(json.dumps([
-        _run("Tests", "2026-10-01T10:00:00Z", "2026-10-01T10:01:00Z")]))
+        _run("Tests", "2026-10-01T10:00:00Z", "2026-10-01T10:01:00Z")]), encoding="utf-8")
     block = scan_agent_environment(root, {}, None)
     assert block["ci_duration"]["available"] is True
 
@@ -479,7 +555,7 @@ def test_only_agent_loaded_files_name_a_check(tmp_path: Path) -> None:
     root = _repo(tmp_path, files)
     block = _scan(root, (".github/claude-review-instructions.md", "docs/CLAUDE.md"))
     assert block["check"]["named"] == [] and "check_named" in block["layer5_cap"]["unmet"]
-    (root / ".github/copilot-instructions.md").write_text("Run `make test`.\n")
+    (root / ".github/copilot-instructions.md").write_text("Run `make test`.\n", encoding="utf-8")
     _git(root, "add", "-A")
     block = _scan(root, (".github/copilot-instructions.md", "docs/CLAUDE.md"))
     assert [n["file"] for n in block["check"]["named"]] == [".github/copilot-instructions.md"]

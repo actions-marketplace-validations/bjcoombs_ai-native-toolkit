@@ -5,34 +5,30 @@ those are stubbed before import (same approach as test_complexity_treemap). We
 then drive `main()` with `build_doc_graph` / `analyze_doc_staleness` / `render`
 patched to capture the excludes they receive, proving the SVG path resolves
 `.assess/config.toml` + `--exclude` and threads the union into both scans - so
-the SVG and `lib.doc_graph` compute over the identical doc set.
+the SVG and `lib.docs.doc_graph` compute over the identical doc set.
 """
 from __future__ import annotations
 
 import importlib.util
 import sys
-import types
 from pathlib import Path
 
 import pytest
+from assess_test_support import stub_heavy_deps
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "doc-graph-svg.py"
 
 
-def _load_svg():
-    for name in ("matplotlib", "matplotlib.pyplot", "numpy"):
-        sys.modules.setdefault(name, types.ModuleType(name))
-    sys.modules["matplotlib"].pyplot = sys.modules["matplotlib.pyplot"]
-    spec = importlib.util.spec_from_file_location("doc_graph_svg", _SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @pytest.fixture(scope="module")
 def svg():
-    return _load_svg()
+    """doc-graph-svg.py with matplotlib and numpy stood in for while this module runs (#831)."""
+    with pytest.MonkeyPatch.context() as mp:
+        stub_heavy_deps(mp, ("matplotlib", "matplotlib.pyplot", "numpy"))
+        spec = importlib.util.spec_from_file_location("doc_graph_svg", _SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        yield mod
 
 
 class _FakeResult:
@@ -40,6 +36,7 @@ class _FakeResult:
     doc_count = 1
     graph = object()
     doc_to_code_edges: list = []
+    working_notes_docs: list = ["journal/a.md"]
     entry_points: list = []
     unreachable: list = []
     orphans: list = []
@@ -69,8 +66,10 @@ def test_svg_threads_config_and_cli_excludes(svg, tmp_path, monkeypatch, capsys)
         return _FakeResult()
 
     def fake_staleness(root, *, doc_to_code_edges=None,
-                       extra_exclude_dirs=None, extra_exclude_patterns=None):
+                       extra_exclude_dirs=None, extra_exclude_patterns=None,
+                       working_notes_docs=None):
         captured["stale_dirs"] = extra_exclude_dirs
+        captured["stale_notes"] = working_notes_docs
         captured["stale_patterns"] = extra_exclude_patterns
         return {"docs": []}
 
@@ -94,6 +93,8 @@ def test_svg_threads_config_and_cli_excludes(svg, tmp_path, monkeypatch, capsys)
     # so colour and structure speak about the same doc set.
     assert captured["stale_dirs"] == captured["graph_dirs"]
     assert captured["stale_patterns"] == captured["graph_patterns"]
+    # ...and the working notes the graph set apart (#1780).
+    assert captured["stale_notes"] == ["journal/a.md"]
 
 
 def _render_two_kinds(svg, tmp_path, monkeypatch, colour: str) -> list:
@@ -251,7 +252,7 @@ def test_staleness_mode_marks_entry_and_orphan_by_stroke(svg, tmp_path, monkeypa
     assert orphan.get("stroke") == svg.ORPHAN_RING
     assert orphan.get("stroke-dasharray") == "3,2"
     # Measured staleness exists for some docs, so an unmeasured doc is hatched.
-    assert orphan.get("fill") == svg.UNMEASURED_FILL
+    assert orphan.get("fill") == svg.UNMEASURED_FILL.replace("#", "#assess-doc-graph-")
     assert "staleness not measured" in orphan_tip
     plain, plain_tip = circles["docs/a.md"]
     assert (plain.get("stroke"), plain.get("stroke-width")) == ("#b8b8b8", "1.0")
@@ -397,3 +398,41 @@ def test_size_text_agrees_with_the_displayed_line_count(svg, size, text):
 
     painter = SimpleNamespace(sizes={"a.md": size}, size_mode="lines")
     assert svg._NodePainter.size_text(painter, "a.md") == text
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"staleness": {"CLAUDE.md": {"last_commit_days": 10, "code_churn_in_window": 2}}},
+    {"colour": "status", "size_mode": "centrality"},
+])
+def test_every_circle_carries_its_tooltip_values_as_data_attributes(svg, tmp_path, monkeypatch, kwargs):
+    """#1360: each doc circle and broken-link ghost repeats its ``<title>`` values as data
+    attributes (static markup, no DOM); an unmeasured staleness is left out, never 0."""
+    from svg_data_attrs import title_data_problems, titled_parts
+
+    monkeypatch.setattr(_FakeResult, "broken_links", [{"from": "CLAUDE.md", "target": "docs/gone.md"}])
+    circles, _, markup = _render_nodes(svg, tmp_path, monkeypatch, **kwargs)
+    assert title_data_problems(markup) == []
+    data = {d.get("path"): d for tag, d, _title in titled_parts(markup) if tag == "circle"}
+    assert data["docs/gone.md"] == {"path": "docs/gone.md", "status": "broken", "sources": "CLAUDE.md",
+                                    "source-count": "1"}
+    if "staleness" in kwargs:
+        assert data["CLAUDE.md"]["stale-days"] == "10" and data["CLAUDE.md"]["subject-churn"] == "2"
+        assert "stale-days" not in data["docs/lone.md"]
+        assert data["docs/a.md"]["lines"] == "1"
+    else:
+        assert "stale-days" not in data["CLAUDE.md"] and "lines" not in data["docs/a.md"]
+        assert data["docs/a.md"]["centrality"] == "0.333"
+
+
+@pytest.mark.parametrize("staleness", [None, {}])
+def test_an_empty_staleness_scan_draws_every_doc_not_measured(svg, tmp_path, monkeypatch, staleness):
+    """#1360: coloured by staleness with no scan result, every doc is hatched as not measured,
+    the key shows the not-measured entry, and no tooltip or attribute claims 0d stale."""
+    from svg_data_attrs import titled_parts
+
+    circles, texts, markup = _render_nodes(svg, tmp_path, monkeypatch, staleness=staleness)
+    hatch = svg.UNMEASURED_FILL.replace("#", "#assess-doc-graph-")
+    assert circles and all(el.get("fill") == hatch for el, _tip in circles.values())
+    assert "not measured" in texts and 'id="assess-doc-graph-unmeasured"' in markup
+    assert all("staleness not measured" in tip for _el, tip in circles.values())
+    assert not [d for _t, d, _title in titled_parts(markup) if "stale-days" in d or "subject-churn" in d]

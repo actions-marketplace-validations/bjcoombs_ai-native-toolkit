@@ -23,10 +23,9 @@ from pathlib import Path
 
 import pytest
 
-from assess_core import build_run_context
+from assess_core import build_and_publish_run
 from assess_finalize import finalize_run
-from lib.badge import maturity_band
-from lib.wiki_writer import (
+from lib.report.wiki_writer import (
     RETIRED_EXCLUDED_STATUS,
     RETIRED_STATUS,
     slug_for_path,
@@ -73,7 +72,7 @@ def test_prune_retires_orphan_leaves_live_page(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     assess = repo / ".assess"
     (repo / "src").mkdir(parents=True)
-    (repo / "src" / "live.go").write_text("package main\n")
+    (repo / "src" / "live.go").write_text("package main\n", encoding="utf-8")
     _write_page(assess, "src/live.go")
     _write_page(assess, "src/gone.go")  # never created on disk
 
@@ -143,10 +142,10 @@ def test_file_recreated_can_be_rewritten_active(tmp_path: Path) -> None:
     _write_page(assess, "src/flap.go")
     prune_orphan_hotspots(assess, repo)
     page = next((assess / "hotspots").iterdir())
-    assert hotspot_page_status(page.read_text()) == RETIRED_STATUS
+    assert hotspot_page_status(page.read_text(encoding="utf-8")) == RETIRED_STATUS
 
     # File comes back and is re-written as a live hotspot.
-    (repo / "src" / "flap.go").write_text("package main\n")
+    (repo / "src" / "flap.go").write_text("package main\n", encoding="utf-8")
     _write_page(assess, "src/flap.go", status="regressed")
     content = page.read_text(encoding="utf-8")
     assert hotspot_page_status(content) == "regressed"
@@ -169,7 +168,7 @@ _EXCLUDE_DAY = "2026-09-18"
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T", *args],
-        check=True, capture_output=True, text=True, env=os.environ,
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=os.environ,
     )
 
 
@@ -186,7 +185,7 @@ def excl_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _stats(assess_dir: Path, paths: list[str]) -> None:
+def _stats(assess_dir: Path, paths: list[str], scored: tuple[str, ...] = ()) -> None:
     current = assess_dir / "complexity-stats.json"
     if current.exists():
         shutil.copy(current, assess_dir / "complexity-stats.prior.json")
@@ -195,18 +194,20 @@ def _stats(assess_dir: Path, paths: list[str]) -> None:
         "ccn": {"max": 1, "mean": 1},
         "top_hotspots": [{"path": p, "loc": 1, "ccn": 1, "commits": 1} for p in paths],
         "top_complex": [], "top_large": [],
+        # Every file not excluded by config is scored.
+        "files": [{"path": p} for p in ["src/hot.py", "gen/big.py", "vendor/fin.py"]
+                  if p in scored or p in paths],
     }), encoding="utf-8")
 
 
 def _core(repo: Path, day: str = _EXCLUDE_DAY) -> dict:
-    return build_run_context(repo_root=repo, run_date=day, non_interactive=True)
+    return build_and_publish_run(repo_root=repo, run_date=day, non_interactive=True)
 
 
 def _finalize(assess_dir: Path, ctx: dict) -> None:
     (assess_dir / ".cache").mkdir(exist_ok=True)
     (assess_dir / ".cache" / "finalize-input.json").write_text(json.dumps({
-        "run_id": ctx["run_id"], "score": 4.0, "denominator": 8,
-        "maturity_label": maturity_band(4.0, 8),
+        "run_id": ctx["run_id"],
         "top_action": "fixture action", "hotspot_actions": {},
     }), encoding="utf-8")
     finalize_run(assess_dir=assess_dir)
@@ -240,7 +241,8 @@ def test_core_retires_page_excluded_after_unfinalized_run(excl_repo: Path) -> No
     assert flagged == {"src/hot.py": "2026-09-17", "vendor/fin.py": "2026-09-17"}
     index = (assess / "index.md").read_text(encoding="utf-8")
     assert "gen/big.py" not in index
-    assert [p["path"] for p in ctx["diff_detail"]["graduated"]] == ["vendor/fin.py"]
+    assert [p["path"] for p in ctx["diff_detail"]["not_measured"]] == ["vendor/fin.py"]
+    assert ctx["diff_detail"]["graduated"] == []
     assert ctx["retired_excluded_hotspots"] == ["gen/big.py"]
     assert ctx["dropped_first_flagged"] == ["gen/big.py"]
     assert verify_log_chain(assess) == (True, None)

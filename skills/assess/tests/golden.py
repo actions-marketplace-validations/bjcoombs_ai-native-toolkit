@@ -48,6 +48,12 @@ _VOLATILE_TOP_LEVEL = (
     "diff_reliable",
     "diff_version_note",
     "prior_stats_exists",
+    # The findings.json read back from disk, like the prior stats sidecar.
+    "prior_findings_snapshot",
+    # The prior-level.json read back from disk (#940), the same way.
+    "prior_level",
+    # Wall time per stage and per scan (#1380): a diagnostic that differs every run.
+    "timings",
 )
 
 #: Sub-keys of ``measured_commit`` that identify the specific commit/work-tree
@@ -94,13 +100,17 @@ _REPORT_GENERATED_RE = re.compile(
 _REPORT_MEASURED_COMMIT_RE = re.compile(
     r"^- \*\*Measured at commit:\*\* .*$", re.MULTILINE
 )
+# The headline's tally line ends with the maturity-model version (#747), which moves
+# with every default.toml edit; it is provenance, like the plugin version.
+_REPORT_MODEL_VERSION_RE = re.compile(r"^((?:Verified practices|Practices in place|Catalogue coverage): .* · model )\S+$", re.MULTILINE)
 
 
 def normalize_report(text: str) -> str:
     """Return an ``assess-report.md`` string with volatile lines masked.
 
-    Only the two provenance lines (the ``_Generated ..._`` stamp and the
-    ``Measured at commit`` bullet) carry the date/version/commit; the rest of
+    Only the provenance (the ``_Generated ..._`` stamp, the ``Measured at
+    commit`` bullet and the maturity-model version ending the headline's tally
+    line) carries the date/version/commit; the rest of
     the report is deterministic given the deterministic core's output, so it is
     compared verbatim.
     """
@@ -108,16 +118,17 @@ def normalize_report(text: str) -> str:
     text = _REPORT_MEASURED_COMMIT_RE.sub(
         f"- **Measured at commit:** {SENTINEL}", text
     )
+    text = _REPORT_MODEL_VERSION_RE.sub(rf"\g<1>{SENTINEL}", text)
     return text
 
 
 def load_golden_run_context() -> dict[str, Any]:
     """Load the normalized golden ``run-context`` baseline."""
     path = Path(__file__).parent / "fixtures" / "golden" / "run-context-baseline.json"
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_golden_report() -> str:
     """Load the normalized golden ``assess-report`` baseline."""
     path = Path(__file__).parent / "fixtures" / "golden" / "assess-report-baseline.md"
-    return path.read_text()
+    return path.read_text(encoding="utf-8")

@@ -1,7 +1,7 @@
-"""The assess-pr no-contributions scan: extract the marked bash block and run it.
+"""The assess-followup no-contributions scan: extract the marked bash block and run it.
 
 The scan decides whether the end-of-run PR offer may target the upstream repo.
-It lives as bash inside skills/assess-pr/SKILL.md, so the test drives the exact
+It lives as bash in the assess-followup skill (skills/assess-followup/references/offer-pr-checks.md), so the test drives the exact
 text an agent would run rather than a paraphrase of it.
 """
 from __future__ import annotations
@@ -12,15 +12,18 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from skill_text import read_skill
 
-ASSESS_PR_SKILL = Path(__file__).resolve().parents[2] / "assess-pr" / "SKILL.md"
+ASSESS_FOLLOWUP_SKILL = Path(__file__).resolve().parents[2] / "assess-followup" / "SKILL.md"
 START = "# no-contributions scan: start"
 END = "# no-contributions scan: end"
+
+
 STATEMENT = "This repository does not accept contributions. Please do not send a pull request."
 
 
 def _scan_block() -> str:
-    lines = ASSESS_PR_SKILL.read_text(encoding="utf-8").splitlines()
+    lines = read_skill(ASSESS_FOLLOWUP_SKILL).splitlines()
     start = lines.index(START)
     end = lines.index(END)
     assert end - start >= 2, "scan block must hold at least one line of bash"
@@ -30,7 +33,7 @@ def _scan_block() -> str:
 def _run_scan(repo_root: Path, var: str = "NO_CONTRIBUTIONS") -> str:
     script = f'REPO_ROOT="{repo_root}"\n{_scan_block()}printf %s "${var}"\n'
     result = subprocess.run(
-        ["sh", "-c", script], capture_output=True, text=True, check=True
+        ["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", errors="replace", check=True
     )
     assert result.stderr == ""
     return result.stdout
@@ -120,10 +123,10 @@ def test_scan_reads_docs_contributing_with_its_relative_path(tmp_path: Path) -> 
 
 
 def test_phase_2_variant_is_scoped_to_read_only_targets() -> None:
-    text = ASSESS_PR_SKILL.read_text(encoding="utf-8")
+    text = read_skill(ASSESS_FOLLOWUP_SKILL)
     phase2 = text.split("## Phase 2", 1)[1].split("## Step 5", 1)[0]
     bullet = next(line for line in phase2.splitlines() if "no-contributions" in line)
-    tail = bullet.split("offer the fork variant instead.", 1)[1]
+    tail = bullet.split("maintainers often decline committed generated output.", 1)[1]
     assert "read-only" in tail
 
 
@@ -150,6 +153,7 @@ def _own_fork_block() -> str:
     return "\n".join(lines[start : end + 1]) + "\n"
 
 
+@pytest.mark.needs_posix_shell
 @pytest.mark.parametrize(
     "viewer, owner, is_fork, expected",
     [
@@ -173,7 +177,7 @@ def test_is_own_fork_compares_viewer_with_fork_owner(
     push_info = f'{{"isFork": {is_fork}, "owner": {{"login": "{owner}"}}}}'
     script = f"IS_FORK={is_fork}\nPUSH_INFO='{push_info}'\n{_own_fork_block()}printf %s \"$IS_OWN_FORK\"\n"
     result = subprocess.run(
-        ["sh", "-c", script], capture_output=True, text=True, check=True,
+        ["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         env={"PATH": f"{tmp_path}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"},
     )
     assert result.stdout == expected
@@ -236,14 +240,14 @@ def test_scan_leaves_source_empty_without_a_statement(tmp_path: Path) -> None:
 
 
 def test_push_capable_user_is_told_about_the_statement() -> None:
-    text = ASSESS_PR_SKILL.read_text(encoding="utf-8")
+    text = read_skill(ASSESS_FOLLOWUP_SKILL)
     step5 = text.split("## Step 5", 1)[1].split("## Step 6", 1)[0]
     direct = next(line for line in step5.splitlines() if line.startswith("- `CAN_PUSH=1`"))
     assert "NO_CONTRIBUTIONS=1" in direct and "NO_CONTRIBUTIONS_SOURCE" in direct
 
 
 def _step5() -> str:
-    text = ASSESS_PR_SKILL.read_text(encoding="utf-8")
+    text = read_skill(ASSESS_FOLLOWUP_SKILL)
     return text.split("## Step 5", 1)[1].split("## Step 6", 1)[0]
 
 
@@ -261,7 +265,7 @@ def test_pr_body_template_is_shared_by_every_flow() -> None:
     step5 = _step5()
     flows = [m.start() for m in re.finditer(r"If the user \*\*selected the PR offer\*\*", step5)]
     assert len(flows) == 3
-    footer = step5.index("plugin reference at the bottom")
+    footer = step5.index("ends with the plugin reference")
     assert footer > flows[-1]
     footer_line = step5[: footer].rsplit("\n", 1)[1]
     assert not re.match(r"\s*\d+\.", footer_line), "template must not be a step of one flow"
@@ -277,14 +281,14 @@ def test_each_flow_numbers_its_steps_once() -> None:
 
 
 def test_scan_sits_in_step_5_before_the_offer_text() -> None:
-    text = ASSESS_PR_SKILL.read_text(encoding="utf-8")
+    text = read_skill(ASSESS_FOLLOWUP_SKILL)
     step5 = text.split("## Step 5", 1)[1].split("## Step 6", 1)[0]
     assert START in step5 and END in step5
     assert step5.index(END) < step5.index("Interpret the result")
 
 
 def test_step_5_replaces_upstream_offer_when_flag_is_set() -> None:
-    text = ASSESS_PR_SKILL.read_text(encoding="utf-8")
+    text = read_skill(ASSESS_FOLLOWUP_SKILL)
     step5 = text.split("## Step 5", 1)[1].split("## Step 6", 1)[0]
     lowered = step5.lower()
     assert step5.count("NO_CONTRIBUTIONS") >= 3
@@ -304,6 +308,6 @@ def test_scan_runs_under_zsh(tmp_path: Path, body: str, expected: str) -> None:
     # "$var[" is a subscript, not a variable followed by a bracket class.
     (tmp_path / "README.md").write_text(f"# App\n{body}\n", encoding="utf-8")
     script = f'REPO_ROOT="{tmp_path}"\n{_scan_block()}printf %s "$NO_CONTRIBUTIONS"\n'
-    result = subprocess.run(["zsh", "-c", script], capture_output=True, text=True, check=True)
+    result = subprocess.run(["zsh", "-c", script], capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     assert result.stderr == ""
     assert result.stdout == expected

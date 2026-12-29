@@ -9,8 +9,11 @@ decomposition work depends on it.
 """
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import golden
-from lib import keyhole_signals as ks
+import lib.keyhole.keyhole_signals as ks
 
 # Blocks the report's prose sections read from run-context.json. The test
 # strategy for task 1 names these explicitly: a golden missing any of them would
@@ -122,8 +125,8 @@ def test_load_bearing_surface_is_outside_folds() -> None:
     keeping every verbose section present in the raw markdown inside collapsed
     <details> folds (an agent reading the file still sees all of it).
 
-    A section-ablation A/B established the split: the score headline and the
-    Top 3 Actions are load-bearing (folding the Top 3 made a fresh agent act on
+    A section-ablation A/B established the split: the headline and the
+    Top 3 Actions are necessary (folding the Top 3 made a fresh agent act on
     the wrong item), so they must stay on the visible surface; the verbose
     scorecard / findings / framing are foldable. This guard fails loudly if that
     split ever regresses in either direction.
@@ -132,9 +135,10 @@ def test_load_bearing_surface_is_outside_folds() -> None:
     surface, sep, folded = report.partition("<details>")
     assert sep, "report must contain at least one <details> fold"
 
-    # Load-bearing: must be on the default-visible surface, never folded.
+    # Essential: must be on the default-visible surface, never folded.
     assert "## Top 3 Actions" in surface
-    assert "Score: 6.0 / 8" in surface
+    assert surface.startswith("# Codebase Assessment") and "**Step 3 · " in surface
+    assert "Verified practices: " in surface  # a frozen oracle: the label before #844
     # The two SVG snapshots carry the human value up top.
     assert surface.count("![") >= 2
 
@@ -149,7 +153,7 @@ def test_load_bearing_surface_is_outside_folds() -> None:
 
 
 def test_opening_summary_is_bespoke_not_boilerplate() -> None:
-    """The first thing a human reads (the line under the score headline) must be
+    """The first thing a human reads (the line under the headline) must be
     a bespoke, strength-led summary of *this* run - not the old fixed caveat that
     printed identically under every score. The non-verdict reassurance still
     lives in the 'How to read' fold; it must not lead the report.
@@ -164,37 +168,60 @@ def test_opening_summary_is_bespoke_not_boilerplate() -> None:
     assert boilerplate in folded, "the non-verdict framing should remain in the 'How to read' fold"
 
 
-def test_not_a_verdict_frame_adjacent_to_score() -> None:
-    """A short 'not a verdict' frame sits on the score line above the fold, so a
-    reader never mistakes the LLM score for a pass/fail gate (task 20). The full
-    'improvement roadmap, not a verdict' framing still lives in the 'How to read'
-    fold - guarded by test_opening_summary_is_bespoke_not_boilerplate - so this
-    short frame must use different wording and must not reintroduce the boiler-
-    plate onto the surface.
-    """
-    report = golden.load_golden_report()
-    surface, sep, _ = report.partition("<details>")
-    assert sep
-    score_line = next(
-        line for line in surface.splitlines() if line.startswith("**Score:")
-    )
-    assert "not a verdict" in score_line
-    # The compact frame is not the folded boilerplate sentence.
-    assert "This is an improvement roadmap, not a verdict" not in score_line
+_TEMPLATE = Path(__file__).resolve().parents[2] / "assess-findings" / "SKILL.md"
 
 
-def test_agents_start_here_pointer_above_the_fold() -> None:
-    """The deterministic 'agents start here -> .assess/actions.json' pointer sits
-    above the first fold and names the durable machine-readable Top-3 contract
-    (actions.json schema v2, task 16), so an executing agent - even a smaller
-    model - picks up the prioritized work without parsing the report prose."""
-    report = golden.load_golden_report()
-    surface, sep, _ = report.partition("<details>")
-    assert sep
-    assert "Agents start here" in surface
-    assert "`.assess/actions.json`" in surface
-    # It points at the Top 3 and therefore precedes the Top 3 Actions table.
-    assert surface.index("Agents start here") < surface.index("## Top 3 Actions")
+def _template_surface() -> str:
+    """The findings template's report, up to its first fold."""
+    report = _TEMPLATE.read_text(encoding="utf-8").split("````markdown\n", 1)[1]
+    return report.split("\n<details>\n", 1)[0]
+
+
+def test_the_template_surface_pastes_the_card_once_and_no_other_summary() -> None:
+    """#1252: above the first fold the model pastes one block, the top card. The Since Last
+    Run list, the headline lines, the model-written summary paragraph, the short not-a-verdict
+    line and the "Agents start here" preamble all restated the card; the golden report above
+    predates the card and keeps them."""
+    surface = _template_surface()
+    assert surface.count("<paste ") == 1 and "<paste `headline.summary_markdown`" in surface
+    for retired in ("## Since Last Run", "since_last_run.markdown", "headline.markdown",
+                    "Agents start here", "Bespoke summary", "A readiness snapshot"):
+        assert retired not in surface, retired
+    # the actions.json pointer lives in the machine-readable fold
+    machine = _TEMPLATE.read_text(encoding="utf-8").split("Machine-readable data (for agents)", 1)[1]
+    assert "`.assess/actions.json`" in machine.split("</details>", 1)[0]
+
+
+def test_the_template_sections_follow_the_card_in_order() -> None:
+    """#1252: no section holds the card or the coverage lines; the visible sections follow it.
+    A profile's lead decisions, when it names any, are the first of them (#1825)."""
+    headings = [line for line in _template_surface().splitlines() if line.startswith("## ")]
+    assert headings == ["## Decisions that lead", "## Top 3 Actions", "## Says one thing, does another", "## Snapshots"]
+
+
+def _template_report() -> str:
+    """The findings template's whole report: its four-backtick ``markdown`` fence, so the
+    three-backtick fences inside it stay part of the body (#1794)."""
+    report = _TEMPLATE.read_text(encoding="utf-8").split("````markdown\n", 1)[1]
+    return report.split("\n````\n", 1)[0]
+
+
+SNAPSHOT_SVGS = ("complexity-heatmap", "doc-graph", "step-ladder", "evidence-waffle", "tag-profile",
+                 "package-map", "doc-drift", "review-strip")
+
+
+def test_assess_report_md_links_each_svg_and_inlines_no_svg_or_script() -> None:
+    """#1364 (#1365's scope): only the generated HTML pages inline diagrams with the tooltip
+    helper; ``assess-report.md`` keeps a relative image link per snapshot, since GitHub strips
+    inline SVG and scripts from markdown. Checked on the template and the golden report."""
+    template = _template_report()
+    for svg in SNAPSHOT_SVGS:
+        assert f"](./{svg}.svg)](./{svg}.svg)" in template, svg
+    for name, report in (("template", template), ("golden", golden.load_golden_report())):
+        assert re.search(r"<svg[\s>]|<script[\s>]", report, re.I) is None, name
+    golden_report = golden.load_golden_report()
+    for svg in ("complexity-heatmap", "doc-graph"):
+        assert "[![" in golden_report and f"](./{svg}.svg)](./{svg}.svg)" in golden_report, svg
 
 
 def test_mutation_caveat_present_when_mutation_not_run() -> None:

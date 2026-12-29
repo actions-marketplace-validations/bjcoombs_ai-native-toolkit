@@ -1,4 +1,4 @@
-"""Tests for lib/context_blocks.py: scan results serialised into run-context
+"""Tests for lib/run/context_blocks.py: scan results serialised into run-context
 blocks (keyhole, stale hubs, liveness, coverage report, accretion, structure
 drift, exclusion and pruning disclosures).
 
@@ -10,15 +10,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import assess_core
-from assess_core import build_run_context
+from accretion_helpers import background_history
+from assess_core import build_and_publish_run
 from assess_core_helpers import (
     _minimal_repo,
     _renamed_and_deleted_history,
     _seed_assess,
     _write_min_stats,
 )
-from lib import context_blocks
+from lib.run import context_blocks, core_scans, headless_layers
+from lib.counts_only.content_free import counts_only
+from assess_test_support import TOOLKIT_ROOT
 
 
 def test_keyhole_blocks_present_and_backward_compatible(git_repo) -> None:
@@ -29,21 +31,21 @@ def test_keyhole_blocks_present_and_backward_compatible(git_repo) -> None:
     assess_dir.mkdir()
     # A small history so the change-coupling / containment / authorship signals
     # have real git data to chew on.
-    (repo / "README.md").write_text("# Project\nsee [code](src/app.py)\n")
+    (repo / "README.md").write_text("# Project\nsee [code](src/app.py)\n", encoding="utf-8")
     (repo / "src").mkdir()
-    (repo / "src" / "app.py").write_text("def f():\n    return 1\n")
+    (repo / "src" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 1, "loc": {"p50": 2, "p95": 2, "max": 2},
         "ccn": {"p50": 1, "p95": 1, "max": 1},
         "top_hotspots": [{"path": "src/app.py", "loc": 2, "ccn": 1, "commits": 2}],
         "top_complex": [{"path": "src/app.py", "ccn": 1}],
         "top_large": [{"path": "src/app.py", "loc": 2}],
-    }))
+    }), encoding="utf-8")
     commit("init")
-    (repo / "src" / "app.py").write_text("def f():\n    return 2\n")
+    (repo / "src" / "app.py").write_text("def f():\n    return 2\n", encoding="utf-8")
     commit("change")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-29")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-29")
 
     # (1) All five new blocks present.
     for key in ("structure", "behaviour", "documentation", "understanding", "runtime"):
@@ -83,11 +85,11 @@ def test_keyhole_blocks_present_and_backward_compatible(git_repo) -> None:
 def test_stale_hubs_join_centrality_and_staleness(tmp_path: Path) -> None:
     """stale_hubs ranks central docs by pagerank x staleness ratio."""
     repo = _minimal_repo(tmp_path)
-    (repo / "hub.md").write_text("hub")
+    (repo / "hub.md").write_text("hub", encoding="utf-8")
     for i in range(3):
-        (repo / f"leaf{i}.md").write_text("see [hub](hub.md)")
+        (repo / f"leaf{i}.md").write_text("see [hub](hub.md)", encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     # Each stale-hub row carries both the centrality and staleness factors,
     # plus the subject_method + confidence that surface coarse-proxy entries.
     if ctx["stale_hubs"]:
@@ -105,11 +107,11 @@ def test_stale_hubs_confidence_low_for_repo_baseline(tmp_path: Path) -> None:
     it isn't. The confidence flag lets the report discount accordingly.
     """
     repo = _minimal_repo(tmp_path)
-    (repo / "hub.md").write_text("hub with no association")
+    (repo / "hub.md").write_text("hub with no association", encoding="utf-8")
     for i in range(3):
-        (repo / f"leaf{i}.md").write_text("see [hub](hub.md)")
+        (repo / f"leaf{i}.md").write_text("see [hub](hub.md)", encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-28")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-28")
     # All docs here are floating (no co-location, no parallel docs/, no explicit
     # links), so every staleness entry falls back to repo-baseline.
     assert ctx["doc_staleness"]["available"] is True
@@ -125,7 +127,7 @@ def test_stale_hubs_sort_deweights_low_confidence(tmp_path: Path) -> None:
     """A precise-subject hub at half the raw priority of a baseline hub still
     outranks it. The sort multiplies low-confidence priority by 0.5.
     """
-    from lib.context_blocks import build_stale_hubs
+    from lib.run.context_blocks import build_stale_hubs
 
     doc_graph = {
         "available": True,
@@ -165,6 +167,24 @@ def test_stale_hubs_sort_deweights_low_confidence(tmp_path: Path) -> None:
     assert hubs[0]["priority"] == 42.0
 
 
+def test_a_hub_naming_a_renamed_child_ranks_at_the_stale_line() -> None:
+    """#822: a hub stale only because it names a renamed direct child (ratio 0)
+    ranks at least at pagerank x the staleness line, above a fresh hub."""
+    from lib.run.context_blocks import build_stale_hubs
+
+    doc_graph = {"available": True, "hubs": [{"path": "a.md", "pagerank": 0.5},
+                                             {"path": "b.md", "pagerank": 0.5}]}
+    row = {"last_commit_days": 3, "code_churn_in_window": 0, "ratio": 0.0,
+           "subject_method": "nearest-ancestor", "confidence": "high"}
+    doc_staleness = {"available": True, "docs": [
+        {**row, "path": "a.md", "ratio": 1.0},
+        {**row, "path": "b.md", "renamed_children_named": 1}]}
+    hubs = build_stale_hubs(doc_graph, doc_staleness)
+    assert [h["path"] for h in hubs] == ["b.md", "a.md"]
+    assert hubs[0]["priority"] == 1.0 and hubs[0]["renamed_children_named"] == 1
+    assert "renamed_children_named" not in hubs[1]
+
+
 def test_failed_liveness_scan_is_not_scored_rung_0(tmp_path: Path, monkeypatch) -> None:
     """A failed liveness scan must read as 'not assessed' (rung null), not as a
     genuine rung 0 (no observability) - conflating them mis-scores Layer 1."""
@@ -173,8 +193,8 @@ def test_failed_liveness_scan_is_not_scored_rung_0(tmp_path: Path, monkeypatch) 
     def boom(*_a, **_k):
         raise RuntimeError("liveness blew up")
 
-    monkeypatch.setattr(assess_core, "scan_liveness", boom)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    monkeypatch.setattr(core_scans, "scan_liveness", boom)
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     assert ctx["observability"]["available"] is False
     assert ctx["observability"]["rung"] is None  # not 0
     assert "reason" in ctx["observability"]
@@ -190,8 +210,8 @@ def test_failed_liveness_fallback_blocks_exact_shape(tmp_path: Path, monkeypatch
     def boom(*_a, **_k):
         raise RuntimeError("liveness blew up")
 
-    monkeypatch.setattr(assess_core, "scan_liveness", boom)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    monkeypatch.setattr(core_scans, "scan_liveness", boom)
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     reason = ctx["observability"]["reason"]
     assert reason and reason == ctx["dead_code"]["reason"]
     assert ctx["dead_code"] == {
@@ -200,7 +220,7 @@ def test_failed_liveness_fallback_blocks_exact_shape(tmp_path: Path, monkeypatch
     }
     assert ctx["observability"] == {
         "rung": None, "available": False, "reason": reason,
-        "instrumented": {"present": False, "signals": []},
+        "instrumented": {"present": False, "signals": [], "kinds": []},
         "discoverable": {"present": False, "signals": []},
         "reachable": {"present": False, "signals": []},
     }
@@ -211,13 +231,14 @@ def test_failed_liveness_fallback_blocks_exact_shape(tmp_path: Path, monkeypatch
 def test_coverage_report_block_absent_shape(tmp_path: Path) -> None:
     """With no coverage report on disk the block is the bare not-found shape."""
     repo = _minimal_repo(tmp_path)
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-27")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-27")
     assert ctx["coverage_report"] == {"available": False, "source": "none found"}
 
 
 # --------------------------------------------------------------------------
 # Accretion ratchet block (files that only ever grow)
 # --------------------------------------------------------------------------
+
 
 def _accreting_history(repo: Path, commit, rel_path: str, *, commits: int = 5) -> None:
     """Grow ``rel_path`` monotonically across ``commits`` commits, never deleting.
@@ -232,7 +253,7 @@ def _accreting_history(repo: Path, commit, rel_path: str, *, commits: int = 5) -
     body = ""
     for i in range(commits):
         body += "".join(f"line_{i}_{j} = {j}\n" for j in range(10))
-        src.write_text(body)
+        src.write_text(body, encoding="utf-8")
         commit(f"grow {rel_path} step {i}", days_ago=commits - i)
 
 
@@ -250,9 +271,9 @@ def test_accretion_ratchet_block_present_and_well_formed(git_repo) -> None:
         "top_hotspots": [{"path": "src/grower.py", "loc": 50, "ccn": 1, "commits": 5}],
         "top_complex": [{"path": "src/grower.py", "ccn": 1}],
         "top_large": [{"path": "src/grower.py", "loc": 50}],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-06-17")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-06-17")
 
     assert "accretion_ratchet" in ctx
     block = ctx["accretion_ratchet"]
@@ -285,9 +306,9 @@ def test_accretion_ratchet_noise_budget_filters_non_hotspots(git_repo) -> None:
         "top_hotspots": [{"path": "src/in_band.py", "loc": 50, "ccn": 1, "commits": 5}],
         "top_complex": [{"path": "src/in_band.py", "ccn": 1}],
         "top_large": [{"path": "src/in_band.py", "loc": 50}],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-06-17")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-06-17")
     paths = [f["path"] for f in ctx["accretion_ratchet"]["files"]]
     assert "src/in_band.py" in paths
     assert "src/out_of_band.py" not in paths  # grew, but not a hotspot -> filtered
@@ -298,7 +319,7 @@ def test_accretion_ratchet_degenerate_history_unreliable(tmp_path: Path) -> None
     with the degrade shape (a failed scan is never read as 'no accretion')."""
     repo = _minimal_repo(tmp_path)  # plain dir, not a git repo
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-06-17")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-06-17")
     block = ctx["accretion_ratchet"]
     assert block["available"] is False
     assert block["files"] == []
@@ -323,9 +344,9 @@ def test_accretion_ratchet_files_sorted_worst_first(git_repo) -> None:
         ],
         "top_complex": [{"path": "src/big.py", "ccn": 1}],
         "top_large": [{"path": "src/big.py", "loc": 80}, {"path": "src/small.py", "loc": 40}],
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-06-17")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-06-17")
     files = ctx["accretion_ratchet"]["files"]
     nets = [f["net_additions"] for f in files]
     assert nets == sorted(nets, reverse=True)  # worst (largest growth) first
@@ -340,6 +361,7 @@ def test_accretion_skips_documentation_and_archive_paths_excluded_end_to_end(git
     repo, commit = git_repo
     assess_dir = repo / ".assess"
     assess_dir.mkdir()
+    background_history(repo, commit)
     _accreting_history(repo, commit, "notes/PLAN.md")
     _accreting_history(repo, commit, "src/big.py")
     _accreting_history(repo, commit, "tools/archive/legacy.py")
@@ -354,9 +376,9 @@ def test_accretion_skips_documentation_and_archive_paths_excluded_end_to_end(git
     (assess_dir / "complexity-stats.json").write_text(json.dumps({
         "files_scored": 3, "loc": {"total": 3100}, "ccn": {"max": 5},
         "top_hotspots": rows, "top_complex": rows, "top_large": rows,
-    }))
+    }), encoding="utf-8")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     acc_paths = [f["path"] for f in ctx["accretion_ratchet"]["files"]]
     assert "notes/PLAN.md" not in acc_paths
     assert "src/big.py" in acc_paths
@@ -377,10 +399,10 @@ def test_archive_paths_excluded_block_empty_without_archive(git_repo) -> None:
     repo, commit = git_repo
     (repo / ".assess").mkdir()
     _write_min_stats(repo / ".assess")
-    (repo / "README.md").write_text("# Repo\n")
+    (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     assert ctx["excluded_as_archive"] == {"affected_finding_paths": [], "count": 0}
 
 
@@ -391,7 +413,7 @@ def test_pruned_finding_paths_block_after_rename_and_delete(git_repo) -> None:
     repo, commit = git_repo
     _renamed_and_deleted_history(repo, commit)
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     hidden = next(f["paths"] for f in ctx["derived_findings"]
                   if f["name"] == "hidden_coupling")
     assert "new" in hidden
@@ -416,29 +438,45 @@ def test_pruned_finding_paths_block_empty_without_dead_paths(git_repo) -> None:
     repo, commit = git_repo
     (repo / ".assess").mkdir()
     _write_min_stats(repo / ".assess")
-    (repo / "README.md").write_text("# Repo\n")
+    (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     assert ctx["pruned_finding_paths"] == {
         "paths": [], "count": 0, "rename_map_complete": True}
 
 
 # --- structure_drift block (Tier 0 + Tier 1 orchestration) -------------------
 
-def test_structure_drift_block_omitted_without_ownership_map(git_repo) -> None:
-    """A repo with no CODEOWNERS / boundary doc emits no structure_drift block.
+def test_structure_drift_block_is_the_no_ownership_map_marker_without_one(git_repo) -> None:
+    """A repo with no CODEOWNERS / boundary doc gets the headless runner's marker (#908).
 
-    Tier 0 degrades to "no ownership map", so the orchestrator omits the block
-    entirely rather than emitting a half-block - the contract that absence means
-    "nothing to drift against", never "no drift".
+    Tier 0 degrades to "no ownership map": the block is the bare unavailable
+    marker, never a half-block, and the level reads ``no_ownership_map`` as fleet
+    does, not ``block_absent``.
     """
     repo, commit = git_repo
     _seed_assess(repo)
-    (repo / "a.py").write_text("x = 1\n")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-28")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-28")
+    assert ctx["structure_drift"] == headless_layers.structure_drift(repo) == {
+        "available": False, "reason": "no_ownership_map: no supported ownership or boundary map"}
+    layer_4 = next(c for c in ctx["level"]["conditions"] if c["id"] == "layer-4-architecture.1")
+    assert (layer_4["state"], layer_4["reason"]) == ("not_measured", "no_ownership_map")
+    # counts-only keeps the marker's code, never the sentence
+    assert counts_only(ctx)["structure_drift"] == {"available": False, "reason": "no_ownership_map"}
+
+
+def test_structure_drift_block_omitted_when_the_scan_raises(git_repo, monkeypatch) -> None:
+    """A scan failure still omits the block: it is not relabelled ``no_ownership_map``."""
+    def boom(*_args: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(context_blocks, "_structure_drift_block", boom)
+    ctx: dict[str, object] = {}
+    context_blocks.attach_structure_drift(ctx, git_repo[0], {"available": False})
     assert "structure_drift" not in ctx
 
 
@@ -452,11 +490,11 @@ def test_structure_drift_block_present_with_codeowners(git_repo) -> None:
     repo, commit = git_repo
     _seed_assess(repo)
     (repo / "src").mkdir()
-    (repo / "src" / "a.py").write_text("x = 1\n")
-    (repo / "CODEOWNERS").write_text("src/** @team\nghost/** @nobody\n")
+    (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "CODEOWNERS").write_text("src/** @team\nghost/** @nobody\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-05-28")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-05-28")
     assert "structure_drift" in ctx
     sd = ctx["structure_drift"]
     assert sd["tier_0"]["available"] is True
@@ -475,7 +513,7 @@ def test_structure_drift_block_builder_tier1_available() -> None:
     Pure builder test: a Tier 1 result with counts is rendered into the tier_1
     sub-block with the seam-allowlist metadata, independent of any git/grimp.
     """
-    repo = Path(__file__).resolve().parents[3]  # has an ownership map (lib README)
+    repo = TOOLKIT_ROOT  # has an ownership map (lib README)
     tier_1 = {
         "available": True,
         "human_grouped_static_splits_count": 3,
@@ -500,7 +538,7 @@ def test_structure_drift_block_builder_tier1_unavailable() -> None:
     The static lens being out (no import graph) yields an unavailable Tier 1;
     the block still carries the cheap Tier 0 data and a half-block-free tier_1.
     """
-    repo = Path(__file__).resolve().parents[3]
+    repo = TOOLKIT_ROOT
     block = context_blocks._structure_drift_block(repo, {"available": False})
     assert block is not None
     assert block["tier_0"]["available"] is True
@@ -512,10 +550,10 @@ def test_excluded_by_config_block_present_and_empty_without_excludes(git_repo) -
     repo, commit = git_repo
     (repo / ".assess").mkdir()
     _write_min_stats(repo / ".assess")
-    (repo / "README.md").write_text("# Repo\n")
+    (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-07-07")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-07-07")
     block = ctx["excluded_by_config"]
     assert block["dirs"] == []
     assert block["patterns"] == []
@@ -534,16 +572,16 @@ def test_excluded_by_config_discloses_suppressed_finding(git_repo) -> None:
     repo, commit = git_repo
     (repo / ".assess").mkdir()
     _write_min_stats(repo / ".assess")
-    (repo / ".assess" / "config.toml").write_text('exclude_dirs = ["island"]\n')
+    (repo / ".assess" / "config.toml").write_text('exclude_dirs = ["island"]\n', encoding="utf-8")
     island = repo / "island"
     island.mkdir()
-    (island / "a.py").write_text("x = 1\n")
+    (island / "a.py").write_text("x = 1\n", encoding="utf-8")
     commit("c1")
     for i in range(2, 7):
-        (island / "a.py").write_text(f"x = {i}\n")
+        (island / "a.py").write_text(f"x = {i}\n", encoding="utf-8")
         commit(f"c{i}")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-07-07")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-07-07")
     block = ctx["excluded_by_config"]
     assert block["dirs"] == ["island"]
     assert block["count"] == len(block["affected_finding_paths"])
@@ -569,11 +607,11 @@ def test_excluded_generated_header_list_copied_from_stats(git_repo) -> None:
         "files_scored": 0, "loc": {}, "ccn": {},
         "top_hotspots": [], "top_complex": [], "top_large": [],
         "excluded_generated": rows + [{"path": "x"}, "junk"],
-    }))
-    (repo / "README.md").write_text("# Repo\n")
+    }), encoding="utf-8")
+    (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
     commit("init")
 
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     assert ctx["excluded_generated"] == rows
 
 
@@ -581,7 +619,7 @@ def test_excluded_generated_header_list_empty_for_old_stats(git_repo) -> None:
     repo, commit = git_repo
     (repo / ".assess").mkdir()
     _write_min_stats(repo / ".assess")
-    (repo / "README.md").write_text("# Repo\n")
+    (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
     commit("init")
-    ctx = build_run_context(repo_root=repo, run_date="2026-09-18")
+    ctx = build_and_publish_run(repo_root=repo, run_date="2026-09-18")
     assert ctx["excluded_generated"] == []

@@ -18,8 +18,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from lib.change_coupling import authorship_analysis
-from lib.understanding_analysis import analyze_understanding
+from lib.history.change_coupling import authorship_analysis
+from lib.keyhole.understanding_analysis import analyze_understanding
 
 
 # --- git fixture helpers (local, for full control of author/committer/date) --
@@ -27,7 +27,7 @@ from lib.understanding_analysis import analyze_understanding
 def _git(repo: Path, *args: str, env: dict | None = None) -> None:
     full_env = {**os.environ, **(env or {})}
     subprocess.run(["git", "-C", str(repo), *args],
-                   check=True, capture_output=True, text=True, env=full_env)
+                   check=True, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=full_env)
 
 
 def _write(repo: Path, rel: str, text: str) -> None:
@@ -214,6 +214,7 @@ def test_human_commit_sets_anchor_and_clock(tmp_path: Path) -> None:
             author=("Alice", "alice@example.com"),
             committer=("Alice", "alice@example.com"),
             days_ago=30)
+    _commit(repo, {"notes.txt": "later"}, "later")  # HEAD today: the clock counts to it
 
     authorship = {"svc.py": authorship_analysis(repo, "svc.py")}
     assert authorship["svc.py"]["human_anchor"] is True
@@ -235,6 +236,7 @@ def test_mixed_repo_classified_mixed(tmp_path: Path) -> None:
             committer=("Bob", "bob@example.com"),
             co_authors=["Claude <noreply@anthropic.com>"],
             days_ago=10)
+    _commit(repo, {"notes.txt": "later"}, "later")  # HEAD today: the clock counts to it
 
     authorship = {"svc.py": authorship_analysis(repo, "svc.py")}
     assert authorship["svc.py"]["authorship_class"] == "mixed"
@@ -262,5 +264,6 @@ def test_agent_commit_does_not_count_as_comprehension_event(tmp_path: Path) -> N
     authorship = {"svc.py": authorship_analysis(repo, "svc.py")}
     result = analyze_understanding(repo, authorship, _no_docs(), _stats_high("svc.py"))
     mod = result["modules"][0]
-    # The agent commit (5 days ago) is ignored; the clock reads the human one.
-    assert 39 <= mod["days_since_comprehension_event"] <= 41
+    # The agent commit (5 days ago, HEAD) is ignored; the clock reads the human
+    # one, counted to HEAD (#773): 40 - 5 days.
+    assert 34 <= mod["days_since_comprehension_event"] <= 36
